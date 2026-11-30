@@ -31,9 +31,9 @@ class Person {
 
 /// 비등록자 얼굴 처리 방식.
 enum FaceMode {
+  synthetic('가상 얼굴', Icons.face_retouching_natural),
   mosaic('모자이크', Icons.grid_on),
-  blur('블러', Icons.blur_on),
-  synthetic('가상 얼굴', Icons.face_retouching_natural);
+  blur('블러', Icons.blur_on);
 
   const FaceMode(this.label, this.icon);
   final String label;
@@ -232,7 +232,11 @@ class JobReport {
     required this.fps,
     required this.lowLightApplied,
     required this.syntheticFaces,
+    this.reidRate,
   });
+
+  /// 가상 얼굴로 바꾼 뒤에도 원래 사람으로 인식된 비율(0~1). 검사 안 했으면 null.
+  final double? reidRate;
 
   final int maskedFaces;
   final int keptRegistered;
@@ -260,6 +264,7 @@ class JobReport {
         fps: (j['fps'] as num? ?? 0).toDouble(),
         lowLightApplied: j['low_light_applied'] as bool? ?? false,
         syntheticFaces: j['synthetic_faces'] as bool? ?? false,
+        reidRate: (j['reid_rate'] as num?)?.toDouble(),
       );
 
   Map<String, dynamic> toJson() => {
@@ -271,6 +276,7 @@ class JobReport {
         'fps': fps,
         'low_light_applied': lowLightApplied,
         'synthetic_faces': syntheticFaces,
+        if (reidRate != null) 'reid_rate': reidRate,
       };
 }
 

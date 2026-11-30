@@ -154,11 +154,15 @@ class _ResultBodyState extends State<_ResultBody> {
               const SizedBox(height: 10),
             ],
             if (!Env.useMock &&
-                (job.options.textTypes.isNotEmpty || job.options.faceMode == FaceMode.synthetic)) ...[
+                (job.options.textTypes.isNotEmpty ||
+                    (job.options.faceMode == FaceMode.synthetic &&
+                        !(job.report?.syntheticFaces ?? false)))) ...[
               InfoBanner(
                 text: [
                   if (job.options.textTypes.isNotEmpty) '글자(개인정보) 가리기는 아직 준비 중이라 이번 결과에는 빠졌어요.',
-                  if (job.options.faceMode == FaceMode.synthetic) '가상 얼굴은 준비 중이라 블러로 대신 처리했어요.',
+                  if (job.options.faceMode == FaceMode.synthetic &&
+                      !(job.report?.syntheticFaces ?? false))
+                    '가상 얼굴을 만들지 못해 블러로 대신 처리했어요.',
                 ].join('\n'),
               ),
               const SizedBox(height: 10),
@@ -375,6 +379,8 @@ class _ReportSection extends StatelessWidget {
           _InfoRow('처리 속도', '${report.fps.toStringAsFixed(1)} FPS'),
           _InfoRow('저조도 보정', report.lowLightApplied ? '적용함' : '적용 안 함'),
           _InfoRow('얼굴 처리 방식', job.options.faceMode.label),
+          if (report.reidRate != null)
+            _InfoRow('재식별률 (낮을수록 안전)', '${(report.reidRate! * 100).toStringAsFixed(1)}%'),
         ]),
       ),
     ]);

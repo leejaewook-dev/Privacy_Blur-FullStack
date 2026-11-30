@@ -2,6 +2,8 @@
 server/.venv/
 server/data/
 server/models/*.onnx
+server/models/*.pkl
+server/third_party/
 __pycache__/
 *.pyc
 .env

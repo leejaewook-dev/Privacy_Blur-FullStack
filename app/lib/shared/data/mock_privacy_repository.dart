@@ -199,6 +199,7 @@ class MockPrivacyRepository implements PrivacyRepository {
       fps: fps,
       lowLightApplied: !skipped.contains(JobStage.enhance) && r.nextBool(),
       syntheticFaces: o.faceMode == FaceMode.synthetic,
+      reidRate: o.faceMode == FaceMode.synthetic ? 0.0 : null,
     );
   }
 

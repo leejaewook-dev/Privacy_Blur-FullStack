@@ -24,7 +24,7 @@ class NewJobPage extends ConsumerStatefulWidget {
 class _NewJobPageState extends ConsumerState<NewJobPage> {
   String? _videoPath;
   VideoPlayerController? _video;
-  FaceMode _faceMode = FaceMode.mosaic;
+  FaceMode _faceMode = FaceMode.synthetic;
   final Set<TextType> _textTypes = TextType.values.toSet();
   Set<String>? _keep;
   bool _lowLight = true;
@@ -114,8 +114,8 @@ class _NewJobPageState extends ConsumerState<NewJobPage> {
           if (_faceMode == FaceMode.synthetic) ...[
             const SizedBox(height: 10),
             const InfoBanner(
-              text: '실제로 없는 사람의 얼굴로 바꿔요(베타). 같은 사람에게는 영상 끝까지 같은 얼굴을 써요. '
-                  '결과 영상에는 "AI 생성 얼굴 포함" 표시가 들어가요.',
+              text: '실제로 없는 사람의 얼굴을 AI로 만들어 바꿔요. 같은 사람에게는 영상 끝까지 같은 얼굴을 써요. '
+                  '옆모습처럼 바꾸기 어려운 장면은 블러로 가려요. 결과 영상에는 "AI-generated face" 표시가 들어가요.',
               icon: Icons.auto_awesome,
               color: Color(0xFF7C3AED),
             ),

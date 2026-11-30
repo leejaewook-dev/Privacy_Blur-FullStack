@@ -13,6 +13,9 @@ DB_PATH = DATA_DIR / "privacyblur.sqlite3"
 
 YUNET_PATH = MODEL_DIR / "face_detection_yunet_2023mar.onnx"
 SFACE_PATH = MODEL_DIR / "face_recognition_sface_2021dec.onnx"
+STYLEGAN_PKL = MODEL_DIR / "stylegan2_ffhq.pkl"
+STYLEGAN_CODE_DIR = ROOT / "third_party" / "stylegan2-ada-pytorch"
+SYNTH_MAX_SIM = 0.25      # 생성 얼굴이 원래 사람·등록자와 이 이상 닮으면 다른 시드로 재생성
 
 MAX_UPLOAD_BYTES = int(os.getenv("PB_MAX_UPLOAD_MB", "500")) * 1024 * 1024
 

@@ -4,8 +4,9 @@
 
 - 탐지·추적·임베딩 결과는 work/<job_id>/tracks.json에 저장해 두고,
   "확인 필요" 결정이나 직접 가리기가 바뀌면 합성 단계만 다시 돌린다.
-- 민감 텍스트(OCR+LLM)와 가상 얼굴 생성은 아직 미구현: 텍스트 단계는 건너뛰고,
-  가상 얼굴 모드는 강한 블러로 대체한다(리포트의 synthetic_faces=false).
+- 가상 얼굴 모드: 가릴 사람마다 StyleGAN2로 얼굴을 만들어 랜드마크 정렬로 대체한다
+  (face_synth.py). 옆얼굴·작은 얼굴·모델 없음은 블러로 대체.
+- 민감 텍스트(OCR+LLM)는 아직 미구현: 텍스트 단계는 건너뛴다.
 """
 from __future__ import annotations
 
@@ -29,12 +30,14 @@ from .config import (
     MANUAL_MASK_MS,
     REID_INTERVAL,
     RESULT_DIR,
+    SYNTH_MAX_SIM,
     TAU,
     TAU_ENH,
     UPLOAD_DIR,
     WORK_DIR,
 )
 from .face_models import get_models
+from .face_synth import FaceSwapper, draw_ai_label, frontal_enough, get_generator, track_seed
 
 log = logging.getLogger("pipeline")
 
@@ -172,7 +175,8 @@ def analyze(job_id: str) -> None:
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 1
     tracker = IouTracker()
-    per_frame: list[list[list[float]]] = []  # 프레임별 [tid, x, y, w, h]
+    per_frame: list[list[list[float]]] = []  # 프레임별 [tid, x, y, w, h, lm*10]
+    emb_sum: dict[int, np.ndarray] = {}      # 추적 ID별 임베딩 합(가상 얼굴 재식별 검사용)
     idx = 0
     while True:
         ok, frame = cap.read()
@@ -189,13 +193,17 @@ def analyze(job_id: str) -> None:
         row = []
         for bi, tid in matches:
             t = tracker.tracks[tid]
-            row.append([tid, *boxes[bi]])
+            # [tid, x, y, w, h, 랜드마크 10개(눈·눈·코·입꼬리·입꼬리)]
+            row.append([tid, *boxes[bi], *faces[bi][4:14].tolist()])
             need = idx - t.last_embed_frame >= REID_INTERVAL
-            if need and refs_m is not None and faces[bi][2] >= 24:
+            if need and faces[bi][2] >= 24:
                 try:
                     e = models.embed(det_img, faces[bi])
-                    t.sims.append((float(np.max(refs_m @ e)), used_enh))
                     t.last_embed_frame = idx
+                    emb_sum.setdefault(tid, np.zeros_like(e))
+                    emb_sum[tid] += e
+                    if refs_m is not None:
+                        t.sims.append((float(np.max(refs_m @ e)), used_enh))
                 except cv2.error:
                     pass
         per_frame.append(row)
@@ -232,12 +240,16 @@ def analyze(job_id: str) -> None:
                 "decision": "mask",
                 "resolved": False,
             })
+        emb = emb_sum.get(t.tid)
+        if emb is not None:
+            emb = (emb / (np.linalg.norm(emb) + 1e-9)).round(5).tolist()
         decisions[str(t.tid)] = {
             "verdict": verdict,
             "first": t.first_frame,
             "last": t.last_frame,
             "frames": t.frames,
             "best_sim": best,
+            "embedding": emb,
         }
     _progress(job_id, "identify", 1)
 
@@ -248,6 +260,7 @@ def analyze(job_id: str) -> None:
         "y_median": y_med,
         "per_frame": per_frame,
         "tracks": decisions,
+        "refs": [r.round(5).tolist() for r in refs],
         "analyze_sec": time.time() - t0,
     }))
     db.update_job(job_id, review_items=review_items)
@@ -270,6 +283,36 @@ def _blur(img: np.ndarray, x1, y1, x2, y2) -> None:
         return
     k = max(31, (max(roi.shape[:2]) // 2) | 1)
     img[y1:y2, x1:x2] = cv2.GaussianBlur(roi, (k, k), 0)
+
+
+def _prepare_swappers(job_id: str, info: dict, masked: set[str]) -> dict[str, FaceSwapper]:
+    """가릴 사람마다 가상 얼굴 하나씩 생성. 원래 사람·등록자와 닮으면 다른 시드로 다시 만든다."""
+    gen = get_generator()
+    if not gen.available:
+        log.warning("StyleGAN2 모델이 없어 가상 얼굴 대신 블러를 씁니다.")
+        return {}
+    models = get_models()
+    refs = [np.asarray(r, np.float32) for r in info.get("refs", [])]
+    out: dict[str, FaceSwapper] = {}
+    for tid in sorted(masked, key=int):
+        if info["tracks"][tid]["frames"] < 3:
+            continue
+        orig = info["tracks"][tid].get("embedding")
+        avoid = refs + ([np.asarray(orig, np.float32)] if orig is not None else [])
+        for attempt in range(5):
+            img = gen.generate(track_seed(job_id, tid, attempt))
+            if img is None:
+                return out  # 생성기 로드 실패
+            faces = models.detect(img)
+            if len(faces) != 1:
+                continue
+            e = models.embed(img, faces[0])
+            worst = max((float(np.dot(e, a)) for a in avoid), default=0.0)
+            if worst < SYNTH_MAX_SIM:
+                out[tid] = FaceSwapper(img, faces[0])
+                log.info("job %s track %s: 가상 얼굴 생성(시도 %d, 최대 유사도 %.2f)", job_id, tid, attempt, worst)
+                break
+    return out
 
 
 def _merge(segs: list[list[int]]) -> list[list[int]]:
@@ -304,7 +347,11 @@ def compose(job_id: str) -> None:
     }
     manual = job.get("manual_masks", [])
     mode = opts.get("face_mode", "mosaic")
-    apply = _mosaic if mode == "mosaic" else _blur  # synthetic → 아직 블러로 대체
+    apply = _mosaic if mode == "mosaic" else _blur
+    swappers = _prepare_swappers(job_id, info, masked) if mode == "synthetic" else {}
+    smooth: dict[str, np.ndarray] = {}   # 추적 ID별 랜드마크 EMA(떨림 줄이기)
+    reid_checks = reid_hits = 0
+    models = get_models()
 
     cap = cv2.VideoCapture(str(src))
     tmp = work / "render_tmp.mp4"
@@ -319,20 +366,40 @@ def compose(job_id: str) -> None:
         if writer is None:
             writer = cv2.VideoWriter(str(tmp), cv2.VideoWriter_fourcc(*"mp4v"), fps, (W, H))
         rows = info["per_frame"][idx] if idx < len(info["per_frame"]) else []
-        for tid, x, y, w, h in rows:
-            if str(int(tid)) not in masked:
+        for r in rows:
+            tid, (x, y, w, h) = str(int(r[0])), r[1:5]
+            if tid not in masked:
                 continue
+            sw = swappers.get(tid)
+            if sw is not None and len(r) >= 15:
+                lm = np.asarray(r[5:15], np.float32).reshape(5, 2)
+                prev = smooth.get(tid)
+                lm = lm if prev is None else 0.6 * lm + 0.4 * prev
+                smooth[tid] = lm
+                if w >= 28 and frontal_enough(lm) and sw.apply(frame, lm):
+                    # 재식별 검사: 바뀐 얼굴이 원래 사람으로 인식되는지
+                    emb = info["tracks"][tid].get("embedding")
+                    if emb is not None and idx % 15 == 0:
+                        try:
+                            e = models.embed(frame, np.asarray([*r[1:15], 1.0], np.float32))
+                            reid_checks += 1
+                            reid_hits += int(float(np.dot(e, np.asarray(emb, np.float32))) >= TAU)
+                        except cv2.error:
+                            pass
+                    continue
             px, py = w * 0.15, h * 0.2  # 머리카락·턱까지 넉넉히
             x1, y1 = int(max(0, x - px)), int(max(0, y - py))
             x2, y2 = int(min(W, x + w + px)), int(min(H, y + h + py))
-            apply(frame, x1, y1, x2, y2)
+            (_blur if sw is not None else apply)(frame, x1, y1, x2, y2)
         now_ms = idx / fps * 1000
         for m in manual:
             if m["time_ms"] <= now_ms <= m["time_ms"] + MANUAL_MASK_MS:
                 half = m["size"] * W / 2
                 cx, cy = m["x"] * W, m["y"] * H
-                apply(frame, int(max(0, cx - half)), int(max(0, cy - half)),
-                      int(min(W, cx + half)), int(min(H, cy + half)))
+                _mosaic(frame, int(max(0, cx - half)), int(max(0, cy - half)),
+                        int(min(W, cx + half)), int(min(H, cy + half)))
+        if swappers:
+            draw_ai_label(frame)
         writer.write(frame)
         idx += 1
         if idx % 15 == 0:
@@ -372,7 +439,9 @@ def compose(job_id: str) -> None:
         "processing_sec": round(elapsed, 2),
         "fps": round(info["frames"] / elapsed, 2) if elapsed > 0 else 0,
         "low_light_applied": bool(info["low_light"]),
-        "synthetic_faces": False,
+        "synthetic_faces": bool(swappers),
+        # 가상 얼굴로 바꾼 뒤에도 원래 사람으로 인식된 비율(기획서 목표: 1% 미만)
+        "reid_rate": round(reid_hits / reid_checks, 4) if reid_checks else None,
     }
     db.update_job(job_id, report=report, result_key=out.name, result_version=int(time.time()),
                   stage="compose", progress=1.0, status="done")

@@ -1,38 +1,58 @@
 # Privacy Blur – Full Stack
 
-등록한 사람은 그대로 두고, 영상 속 다른 사람의 얼굴과 개인정보만 자동으로 가려주는 앱.
-Flutter Android 앱 + FastAPI AI 서버로 구성한 풀스택 버전이다.
-(연구용 baseline/improved 실험 코드는 [Privacy_Blur](https://github.com/leejaewook-dev/Privacy_Blur) 레포에 있다.)
+**영상 속 내가 등록한 사람은 그대로 두고, 나머지 사람의 얼굴은 AI가 만든 "실존하지 않는 얼굴"로 바꿔주는 앱.**
+모자이크처럼 영상을 해치지 않으면서 촬영에 동의하지 않은 사람의 초상권을 보호한다.
+
+Flutter Android 앱 + FastAPI AI 서버로 구성한 풀스택 버전이며,
+연구용 baseline/improved 실험 코드는 [Privacy_Blur](https://github.com/leejaewook-dev/Privacy_Blur) 레포에 있다.
 
 > 개인정보 보호를 위해 얼굴 사진·영상·모델 파일·DB는 저장소에 포함하지 않는다.
 
-## 구성
+## 어떻게 동작하나
 ```
-app/      Flutter Android 앱 (Riverpod · GoRouter · Dio)
-server/   FastAPI 서버 (OpenCV YuNet 얼굴 탐지 · SFace 얼굴 인식 · 추적 · 합성)
+[앱] 얼굴 등록(3~5장) ─▶ [서버] SFace 임베딩 저장(사진은 저장 안 함)
+[앱] 영상 업로드      ─▶ [서버] 저조도 판단·보정 → 얼굴 탐지(YuNet) → 추적(IoU)
+                              → 등록자 판별(코사인 유사도, multi-centroid)
+                              → 비등록자마다 StyleGAN2로 가상 얼굴 1개 생성
+                              → 5점 랜드마크 정렬 + 색 보정 + 페더링으로 얼굴 대체
+                              → 재식별 검사 · "AI-generated face" 표시 · H.264 인코딩
+[앱] 결과 비교 · 확인 필요 결정 · 직접 가리기 ─▶ [서버] 재합성
 ```
-- 앱 ↔ 서버 API: [app/API_CONTRACT.md](app/API_CONTRACT.md)
-- 서버 실행·파이프라인: [server/README.md](server/README.md)
 
 ## 주요 기능
 | 기능 | 위치 | 상태 |
 |---|---|---|
-| 얼굴 등록 (사진 3~5장, 기기에서 얼굴 1개 검사) | 앱 ML Kit + 서버 임베딩 | 완료 |
-| 등록자 제외 선택적 모자이크/블러 | 서버 | 완료 |
+| 얼굴 등록 (기기에서 얼굴 1개 검사 → 서버 임베딩) | 앱 ML Kit + 서버 | 완료 |
+| 등록자 제외 선택적 처리 | 서버 | 완료 |
+| **가상 얼굴 대체** (StyleGAN2 생성 + 랜드마크 정렬 합성, 사람마다 고정) | 서버 | 구현 완료 · 생성 모델 실행 검증 중 |
+| 재식별 검사 (바뀐 얼굴이 원래 사람으로 인식되는 비율) | 서버 | 완료 |
+| 모자이크 / 블러 모드 | 서버 | 완료 |
 | 저조도 자동 보정 (CLAHE + 감마, 원본 fallback) | 서버 | 완료 |
 | "확인 필요" 판정 · 사용자 결정 반영 재합성 | 앱 + 서버 | 완료 |
 | 화면 터치로 직접 가리기 | 앱 + 서버 | 완료 |
 | 촬영 미리보기 (실시간 얼굴 표시 + 녹화) | 앱 ML Kit | 완료 |
-| 처리 리포트 (가린 수 · 등장 구간 · FPS) | 앱 + 서버 | 완료 |
+| 처리 리포트 (가린 수 · 등장 구간 · FPS · 재식별률) | 앱 + 서버 | 완료 |
 | 민감 텍스트 (OCR + LLM) | 서버 | 예정 |
-| 가상 얼굴로 대체 | 서버 | 예정 (현재 블러로 대체) |
 | 클라우드 배포 | – | 예정 |
+
+## 기술 스택
+- **앱**: Flutter 3.38 (Android), Riverpod 3, GoRouter, Dio, Google ML Kit Face Detection, video_player
+- **서버**: Python 3.10, FastAPI, OpenCV (YuNet · SFace), PyTorch CPU + StyleGAN2-ADA (FFHQ), ffmpeg, SQLite
+
+## 구성
+```
+app/      Flutter Android 앱
+server/   FastAPI 서버 (app/pipeline.py: 처리 파이프라인, app/face_synth.py: 얼굴 생성·대체)
+```
+- 앱 ↔ 서버 API: [app/API_CONTRACT.md](app/API_CONTRACT.md)
+- 서버 실행·파이프라인: [server/README.md](server/README.md)
 
 ## 빠른 실행
 ```
 # 서버
 cd server
 python -m venv .venv
+.venv\Scripts\python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
 .venv\Scripts\python -m pip install -r requirements.txt
 .venv\Scripts\python scripts\download_models.py
 .venv\Scripts\python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
@@ -43,3 +63,12 @@ cd app
 flutter run --dart-define=USE_MOCK=false --dart-define=BASE_URL=http://127.0.0.1:8000/api
 ```
 서버 없이 화면만 보려면 `flutter run` (기본 Mock 모드).
+
+## 윤리·법적 고려
+- 생성 얼굴은 실존 인물이 아니며, 원래 사람·등록자와 닮지 않았는지 임베딩 유사도로 확인한 뒤 사용한다.
+- 결과 영상에 "AI-generated face" 표시를 넣는다(생성형 AI 결과물 표시).
+- 얼굴만 바뀌므로 옷차림·목소리 등으로 신원이 드러날 수 있다는 한계를 안내한다.
+
+## 모델 라이선스
+YuNet (MIT), SFace (Apache-2.0), StyleGAN2-ADA FFHQ (NVIDIA Source Code License – 비상업·연구용).
+상업적 이용 시 생성 모델 교체가 필요하다.
