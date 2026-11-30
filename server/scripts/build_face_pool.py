@@ -1,6 +1,7 @@
 """가상 얼굴 풀 만들기 (StyleGAN2 FFHQ로 미리 생성).
 
     python scripts/build_face_pool.py --count 120
+    python scripts/build_face_pool.py --start 120 --count 780 --append   # 기존 풀에 추가
 
 1) 시드 0..N-1로 얼굴 생성
 2) 자동 필터: 얼굴 정확히 1개 · 정면 · 좌우 조명 균일 · 충분한 크기
@@ -47,6 +48,8 @@ def lighting_ratio(img: np.ndarray, lm: np.ndarray) -> float:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--count", type=int, default=120)
+    ap.add_argument("--start", type=int, default=0)
+    ap.add_argument("--append", action="store_true", help="기존 candidates.json에 이어 붙이기")
     ap.add_argument("--psi", type=float, default=0.6)
     args = ap.parse_args()
 
@@ -62,8 +65,13 @@ def main() -> None:
     sheet_dir.mkdir(parents=True, exist_ok=True)
     models = get_models()
 
-    cands = []
-    for seed in range(args.count):
+    cand_path = FACE_POOL_DIR / "candidates.json"
+    cands = json.loads(cand_path.read_text()) if args.append and cand_path.exists() else []
+    have = {c["seed"] for c in cands}
+    new = []
+    for seed in range(args.start, args.start + args.count):
+        if seed in have:
+            continue
         z = torch.from_numpy(np.random.RandomState(seed).randn(1, G.z_dim)).float()
         with torch.no_grad():
             out = G(z, None, truncation_psi=args.psi, noise_mode="const", force_fp32=True)
@@ -84,7 +92,7 @@ def main() -> None:
             print(f"seed {seed}: 제외 ({reason})")
             continue
         cv2.imwrite(str(img_dir / f"{seed}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 92])
-        cands.append({
+        new.append({
             "seed": seed,
             "face_row": faces[0].round(3).tolist(),
             "embedding": models.embed(img, faces[0]).round(5).tolist(),
@@ -92,12 +100,16 @@ def main() -> None:
         })
         print(f"seed {seed}: 후보 (조명 {light:.2f})")
 
-    (FACE_POOL_DIR / "candidates.json").write_text(json.dumps(cands))
+        if len(new) % 50 == 0:  # 중간 저장
+            cand_path.write_text(json.dumps(cands + new))
+    cands += new
+    cand_path.write_text(json.dumps(cands))
 
-    # 라벨링용 밀착 시트(한 장에 20개, 번호 = 시드)
-    for s in range(0, len(cands), 20):
+    # 라벨링용 밀착 시트(새로 만든 것만, 한 장에 20개, 번호 = 시드)
+    first_sheet = len(list(sheet_dir.glob("sheet_*.jpg"))) if args.append else 0
+    for s in range(0, len(new), 20):
         tiles = []
-        for c in cands[s:s + 20]:
+        for c in new[s:s + 20]:
             t = cv2.resize(cv2.imread(str(img_dir / f"{c['seed']}.jpg")), (180, 180))
             cv2.rectangle(t, (0, 0), (52, 24), (0, 0, 0), -1)
             cv2.putText(t, str(c["seed"]), (4, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
@@ -105,8 +117,8 @@ def main() -> None:
         while len(tiles) % 5:
             tiles.append(np.zeros_like(tiles[0]))
         rows = [np.hstack(tiles[i:i + 5]) for i in range(0, len(tiles), 5)]
-        cv2.imwrite(str(sheet_dir / f"sheet_{s // 20}.jpg"), np.vstack(rows))
-    print(f"후보 {len(cands)}개, 시트 {(len(cands) + 19) // 20}장")
+        cv2.imwrite(str(sheet_dir / f"sheet_{first_sheet + s // 20}.jpg"), np.vstack(rows))
+    print(f"새 후보 {len(new)}개 (전체 {len(cands)}개)")
 
 
 if __name__ == "__main__":

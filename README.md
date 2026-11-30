@@ -16,7 +16,7 @@ Flutter Android 앱 + FastAPI AI 서버로 구성한 풀스택 버전이며,
 [앱] 영상 업로드      ─▶ [서버] 저조도 판단·보정 → 얼굴 탐지(YuNet) → 추적(IoU)
                               → 등록자 판별(코사인 유사도, multi-centroid)
                               → 성별·나이 추정(genderage) → 얼굴 풀(StyleGAN2로 미리 생성·라벨링)에서
-                                성별·나이대가 맞고 닮지 않은 가상 얼굴 선택(사람마다 고정)
+                                같은 성별이고 외모(인종·인상)는 비슷하지만 다른 사람인 가상 얼굴 선택(사람마다 고정)
                               → inswapper로 표정·각도·조명은 유지하고 신원만 가상 인물로 교체
                               → 재식별 검사 · "AI-generated face" 표시 · H.264 인코딩
 [앱] 결과 비교 · 확인 필요 결정 · 직접 가리기 ─▶ [서버] 재합성
@@ -28,7 +28,7 @@ Flutter Android 앱 + FastAPI AI 서버로 구성한 풀스택 버전이며,
 | 얼굴 스캔 등록 (Face ID처럼 고개 각도 9구간 자동 촬영, 눈 감음·흔들림 거르기) | 앱 ML Kit + 서버 | 완료 · 실기기 확인 전 |
 | 사진 등록 (지인용, 기기에서 얼굴 1개 검사) | 앱 ML Kit + 서버 | 완료 |
 | 등록자 제외 선택적 처리 | 서버 | 완료 |
-| **가상 얼굴 대체** (StyleGAN2 얼굴 풀 · 성별·나이 맞춤 · 사람마다 고정) | 서버 | 완료 |
+| **가상 얼굴 대체** (StyleGAN2 얼굴 풀 90장 · 성별·나이·외모 맞춤 · inswapper로 표정 유지 · 사람마다 고정) | 서버 | 완료 |
 | 재식별 검사 (바뀐 얼굴이 원래 사람으로 인식되는 비율) | 서버 | 완료 |
 | 모자이크 / 블러 모드 | 서버 | 완료 |
 | 저조도 자동 보정 (CLAHE + 감마, 원본 fallback) | 서버 | 완료 |
@@ -42,7 +42,7 @@ Flutter Android 앱 + FastAPI AI 서버로 구성한 풀스택 버전이며,
 ## 기술 스택
 - **앱**: Flutter 3.38 (Android), Riverpod 3, GoRouter, Dio, Google ML Kit Face Detection, video_player
 - **서버**: Python 3.10, FastAPI, OpenCV DNN (YuNet · SFace · genderage), ONNX Runtime (inswapper_128 · ArcFace r50), ffmpeg, SQLite — CPU만으로 동작
-- **가상 얼굴 풀**: StyleGAN2-ADA (FFHQ)로 미리 생성한 68장(라벨링), 재생성 시에만 PyTorch 필요
+- **가상 얼굴 풀**: StyleGAN2-ADA (FFHQ)로 미리 생성한 90장(라벨링, 동아시아인 외모 24장), 재생성 시에만 PyTorch 필요
 
 ## 구성
 ```

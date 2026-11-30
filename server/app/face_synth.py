@@ -55,21 +55,56 @@ class FacePool:
                     "face_row": np.asarray(c["face_row"], np.float32),
                     "embedding": np.asarray(c["embedding"], np.float32),
                 })
-        log.info("얼굴 풀 %d개 로드", len(self.items))
+        self._load_arcface()
+        log.info("얼굴 풀 %d개 로드(ArcFace 외모 매칭 %s)", len(self.items),
+                 "사용" if all("arcface" in it for it in self.items) else "없음")
+
+    def _load_arcface(self) -> None:
+        """풀 얼굴의 ArcFace 벡터(외모 매칭용). face_pool/arcface_r50.json에 캐시."""
+        m = _get_inswap()
+        if m is None:
+            return
+        cache_p = FACE_POOL_DIR / "arcface_r50.json"
+        cache = json.loads(cache_p.read_text()) if cache_p.exists() else {}
+        changed = False
+        for it in self.items:
+            k = str(it["seed"])
+            if k not in cache:
+                img = cv2.imread(str(it["img"]))
+                cache[k] = m.arcface(img, _lm(it["face_row"][4:14])).round(5).tolist()
+                changed = True
+            it["arcface"] = np.asarray(cache[k], np.float32)
+        if changed:
+            cache_p.write_text(json.dumps(cache))
 
     @property
     def available(self) -> bool:
         return bool(self.items)
 
     def choose(self, key: str, gender: str | None, age: int | None,
-               avoid: list[np.ndarray], used: set[int], max_sim: float) -> dict | None:
-        """성별 → 나이대 순으로 맞는 후보 중 닮지 않은 얼굴을 key로 고정 선택(재합성해도 같은 얼굴)."""
+               avoid: list[np.ndarray], used: set[int], max_sim: float,
+               target_arc: np.ndarray | None = None, arc_max_sim: float = 0.3) -> dict | None:
+        """가상 얼굴 선택(작업·사람 기준 고정 → 재합성해도 같은 얼굴).
+
+        ArcFace 벡터가 있으면: 같은 성별 중 "원래 사람과 다른 사람(ArcFace 유사도 < arc_max_sim)이지만
+        외모가 가장 비슷한" 얼굴(나이대가 맞으면 가산점) → 인종·인상이 비슷한 얼굴을 고른다.
+        없으면: 성별 → 나이대 순으로 맞는 후보 중 해시로 고정 선택.
+        """
         def ok(it):
             if it["seed"] in used:
+                return False
+            if target_arc is not None and "arcface" in it and float(np.dot(it["arcface"], target_arc)) >= arc_max_sim:
                 return False
             return all(float(np.dot(it["embedding"], a)) < max_sim for a in avoid)
 
         grp = age_group(age)
+        if target_arc is not None and all("arcface" in it for it in self.items):
+            for tier in ([it for it in self.items if it["gender"] == gender] if gender else [], self.items):
+                pool = [it for it in tier if ok(it)]
+                if pool:
+                    return max(pool, key=lambda it: float(np.dot(it["arcface"], target_arc))
+                               + (0.05 if it["age"] == grp else 0.0))
+
         tiers = [
             [it for it in self.items if it["gender"] == gender and it["age"] == grp],
             [it for it in self.items if it["gender"] == gender],
@@ -203,14 +238,18 @@ class _InswapModels:
         self.emap = np.load(INSWAPPER_EMAP_PATH).astype(np.float32)
         self.lock = threading.Lock()
 
-    def identity(self, bgr: np.ndarray, lm5: np.ndarray) -> np.ndarray:
-        """ArcFace r50 신원 벡터 → inswapper 입력(latent)."""
+    def arcface(self, bgr: np.ndarray, lm5: np.ndarray) -> np.ndarray:
+        """ArcFace r50 신원 벡터(정규화, 512차원)."""
         M = _align(lm5, 112)
         crop = cv2.warpAffine(bgr, M, (112, 112), borderValue=0)
         x = (crop[:, :, ::-1].astype(np.float32) / 127.5 - 1.0).transpose(2, 0, 1)[None]
         with self.lock:
             e = self.arc.run(None, {self.arc.get_inputs()[0].name: x})[0][0]
-        e = e / (np.linalg.norm(e) + 1e-9)
+        return (e / (np.linalg.norm(e) + 1e-9)).astype(np.float32)
+
+    def identity(self, bgr: np.ndarray, lm5: np.ndarray) -> np.ndarray:
+        """ArcFace r50 신원 벡터 → inswapper 입력(latent)."""
+        e = self.arcface(bgr, lm5)
         lat = e.reshape(1, -1) @ self.emap
         return (lat / (np.linalg.norm(lat) + 1e-9)).astype(np.float32)
 
@@ -280,6 +319,12 @@ class InSwapper:
         roi = frame[y1:y2, x1:x2].astype(np.float32)
         frame[y1:y2, x1:x2] = (fake_w.astype(np.float32) * a + roi * (1 - a)).astype(np.uint8)
         return True
+
+
+def arcface_embed(bgr: np.ndarray, face_row: np.ndarray) -> np.ndarray | None:
+    """영상 속 얼굴의 ArcFace 벡터(외모 매칭용). 모델이 없으면 None."""
+    m = _get_inswap()
+    return None if m is None else m.arcface(bgr, _lm(face_row[4:14]))
 
 
 def make_swapper(src_bgr: np.ndarray, src_face_row: np.ndarray):

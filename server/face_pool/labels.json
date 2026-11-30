@@ -183,7 +183,8 @@
 "seed": 35,
 "gender": "F",
 "age": "young",
-"ok": true
+"ok": true,
+"look": "east_asian"
 },
 {
 "seed": 36,
@@ -201,7 +202,8 @@
 "seed": 38,
 "gender": "F",
 "age": "young",
-"ok": true
+"ok": true,
+"look": "east_asian"
 },
 {
 "seed": 39,
@@ -610,5 +612,159 @@
 "gender": "F",
 "age": "child",
 "ok": false
+},
+{
+"seed": 151,
+"gender": "M",
+"age": "middle",
+"ok": true,
+"look": "east_asian"
+},
+{
+"seed": 184,
+"gender": "F",
+"age": "young",
+"ok": true,
+"look": "east_asian"
+},
+{
+"seed": 201,
+"gender": "F",
+"age": "young",
+"ok": true,
+"look": "east_asian"
+},
+{
+"seed": 203,
+"gender": "F",
+"age": "young",
+"ok": true,
+"look": "east_asian"
+},
+{
+"seed": 255,
+"gender": "F",
+"age": "young",
+"ok": true,
+"look": "east_asian"
+},
+{
+"seed": 321,
+"gender": "F",
+"age": "young",
+"ok": true,
+"look": "east_asian"
+},
+{
+"seed": 325,
+"gender": "F",
+"age": "young",
+"ok": true,
+"look": "east_asian"
+},
+{
+"seed": 354,
+"gender": "F",
+"age": "young",
+"ok": true,
+"look": "east_asian"
+},
+{
+"seed": 394,
+"gender": "F",
+"age": "young",
+"ok": true,
+"look": "east_asian"
+},
+{
+"seed": 400,
+"gender": "M",
+"age": "middle",
+"ok": true,
+"look": "east_asian"
+},
+{
+"seed": 434,
+"gender": "M",
+"age": "young",
+"ok": true,
+"look": "east_asian"
+},
+{
+"seed": 450,
+"gender": "F",
+"age": "young",
+"ok": true,
+"look": "east_asian"
+},
+{
+"seed": 463,
+"gender": "F",
+"age": "young",
+"ok": true,
+"look": "east_asian"
+},
+{
+"seed": 464,
+"gender": "M",
+"age": "young",
+"ok": true,
+"look": "east_asian"
+},
+{
+"seed": 479,
+"gender": "F",
+"age": "young",
+"ok": true,
+"look": "east_asian"
+},
+{
+"seed": 482,
+"gender": "F",
+"age": "young",
+"ok": true,
+"look": "east_asian"
+},
+{
+"seed": 495,
+"gender": "M",
+"age": "middle",
+"ok": true,
+"look": "east_asian"
+},
+{
+"seed": 635,
+"gender": "M",
+"age": "young",
+"ok": true,
+"look": "east_asian"
+},
+{
+"seed": 684,
+"gender": "M",
+"age": "young",
+"ok": true,
+"look": "east_asian"
+},
+{
+"seed": 724,
+"gender": "F",
+"age": "young",
+"ok": true,
+"look": "east_asian"
+},
+{
+"seed": 760,
+"gender": "F",
+"age": "young",
+"ok": true,
+"look": "east_asian"
+},
+{
+"seed": 862,
+"gender": "M",
+"age": "young",
+"ok": true,
+"look": "east_asian"
 }
 ]

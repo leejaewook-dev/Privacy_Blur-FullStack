@@ -30,6 +30,7 @@ from .config import (
     MANUAL_MASK_MS,
     REID_INTERVAL,
     RESULT_DIR,
+    ARC_MAX_SIM,
     SAME_PERSON_SIM,
     SYNTH_MAX_SIM,
     TAU,
@@ -38,7 +39,7 @@ from .config import (
     WORK_DIR,
 )
 from .face_models import get_models
-from .face_synth import InSwapper, draw_ai_label, frontal_enough, get_pool, make_swapper
+from .face_synth import InSwapper, arcface_embed, draw_ai_label, frontal_enough, get_pool, make_swapper
 
 log = logging.getLogger("pipeline")
 
@@ -179,6 +180,7 @@ def analyze(job_id: str) -> None:
     per_frame: list[list[list[float]]] = []  # 프레임별 [tid, x, y, w, h, lm*10]
     emb_sum: dict[int, np.ndarray] = {}      # 추적 ID별 임베딩 합(가상 얼굴 재식별 검사용)
     ga_votes: dict[int, list[tuple[float, int]]] = {}  # 추적 ID별 (남성 확률, 나이) 표본
+    arc_sum: dict[int, np.ndarray] = {}      # 추적 ID별 ArcFace 합(가상 얼굴 외모 매칭용)
     idx = 0
     while True:
         ok, frame = cap.read()
@@ -207,6 +209,10 @@ def analyze(job_id: str) -> None:
                     ga = models.genderage(frame, faces[bi])  # 가상 얼굴 성별·나이 맞춤용
                     if ga is not None:
                         ga_votes.setdefault(tid, []).append(ga)
+                    if opts.get("face_mode") == "synthetic":  # 가상 얼굴 외모 매칭용
+                        a = arcface_embed(frame, faces[bi])
+                        if a is not None:
+                            arc_sum[tid] = arc_sum.get(tid, 0) + a
                     if refs_m is not None:
                         t.sims.append((float(np.max(refs_m @ e)), used_enh))
                 except cv2.error:
@@ -259,6 +265,8 @@ def analyze(job_id: str) -> None:
             "gender": (("M" if np.mean([g for g, _ in ga_votes[t.tid]]) >= 0.5 else "F")
                        if t.tid in ga_votes else None),
             "age": int(np.median([a for _, a in ga_votes[t.tid]])) if t.tid in ga_votes else None,
+            "arcface": ((arc_sum[t.tid] / (np.linalg.norm(arc_sum[t.tid]) + 1e-9)).round(5).tolist()
+                        if t.tid in arc_sum else None),
         }
     _progress(job_id, "identify", 1)
 
@@ -343,8 +351,13 @@ def _prepare_swappers(job_id: str, info: dict, masked: set[str]) -> dict:
                 gender = max(votes, key=lambda t: tracks[t]["frames"])
                 gender = tracks[gender]["gender"]
             ages = [tracks[t]["age"] for t in members if tracks[t].get("age") is not None]
+            arcs = [np.asarray(tracks[t]["arcface"], np.float32) for t in members if tracks[t].get("arcface")]
+            target_arc = None
+            if arcs:
+                target_arc = np.mean(arcs, axis=0)
+                target_arc /= np.linalg.norm(target_arc) + 1e-9
             it = pool.choose(f"{job_id}:{g}", gender, int(np.median(ages)) if ages else None,
-                             refs + embs, used, SYNTH_MAX_SIM)
+                             refs + embs, used, SYNTH_MAX_SIM, target_arc, ARC_MAX_SIM)
             if it is None:
                 continue
             used.add(it["seed"])

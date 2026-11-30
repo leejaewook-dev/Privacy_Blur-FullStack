@@ -22,6 +22,7 @@ FACE_POOL_DIR = ROOT / "face_pool"   # 미리 생성해 라벨을 단 가상 얼
 STYLEGAN_CODE_DIR = ROOT / "third_party" / "stylegan2-ada-pytorch"
 SYNTH_MAX_SIM = 0.25      # 풀 얼굴이 원래 사람·등록자와 이 이상 닮으면 탈락
 SAME_PERSON_SIM = 0.5     # 끊긴 추적 ID를 같은 사람으로 묶는 임베딩 유사도
+ARC_MAX_SIM = float(os.getenv("PB_ARC_MAX_SIM", "0.3"))  # 가상 얼굴이 원래 사람과 ArcFace로 이 이상 닮으면 제외
 
 MAX_UPLOAD_BYTES = int(os.getenv("PB_MAX_UPLOAD_MB", "500")) * 1024 * 1024
 
