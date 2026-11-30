@@ -38,7 +38,7 @@ from .config import (
     WORK_DIR,
 )
 from .face_models import get_models
-from .face_synth import FaceSwapper, draw_ai_label, frontal_enough, get_pool
+from .face_synth import InSwapper, draw_ai_label, frontal_enough, get_pool, make_swapper
 
 log = logging.getLogger("pipeline")
 
@@ -294,7 +294,7 @@ def _blur(img: np.ndarray, x1, y1, x2, y2) -> None:
     img[y1:y2, x1:x2] = cv2.GaussianBlur(roi, (k, k), 0)
 
 
-def _prepare_swappers(job_id: str, info: dict, masked: set[str]) -> dict[str, FaceSwapper]:
+def _prepare_swappers(job_id: str, info: dict, masked: set[str]) -> dict:
     """가릴 사람마다 얼굴 풀에서 성별·나이대가 맞고 원래 사람·등록자와 닮지 않은 얼굴을 고른다.
     같은 영상 안에서는 서로 다른 얼굴을 쓰고, 작업·ID로 고정해 재합성해도 같은 얼굴이 나온다."""
     pool = get_pool()
@@ -328,8 +328,8 @@ def _prepare_swappers(job_id: str, info: dict, masked: set[str]) -> dict[str, Fa
             if not overlap and sim >= SAME_PERSON_SIM:
                 group[root(b)] = root(a)
 
-    out: dict[str, FaceSwapper] = {}
-    by_group: dict[str, FaceSwapper] = {}
+    out: dict = {}
+    by_group: dict = {}
     used: set[int] = set()
     for tid in tids:
         g = root(tid)
@@ -348,7 +348,7 @@ def _prepare_swappers(job_id: str, info: dict, masked: set[str]) -> dict[str, Fa
             if it is None:
                 continue
             used.add(it["seed"])
-            by_group[g] = FaceSwapper(cv2.imread(str(it["img"])), it["face_row"])
+            by_group[g] = make_swapper(cv2.imread(str(it["img"])), it["face_row"])
             log.info("job %s 사람 %s(ID %s, %s, %s세) → 풀 얼굴 %d(%s, %s)", job_id, g, members, gender,
                      ages and int(np.median(ages)), it["seed"], it["gender"], it["age"])
         out[tid] = by_group[g]
@@ -416,7 +416,9 @@ def compose(job_id: str) -> None:
                 prev = smooth.get(tid)
                 lm = lm if prev is None else 0.6 * lm + 0.4 * prev
                 smooth[tid] = lm
-                if w >= 28 and frontal_enough(lm) and sw.apply(frame, lm):
+                # inswapper는 표정·각도를 따라가므로 정면 검사 없이 적용(얼굴↔블러 깜빡임 방지)
+                pose_ok = isinstance(sw, InSwapper) or frontal_enough(lm)
+                if w >= 28 and pose_ok and sw.apply(frame, lm):
                     # 재식별 검사: 바뀐 얼굴이 원래 사람으로 인식되는지
                     emb = info["tracks"][tid].get("embedding")
                     if emb is not None and idx % 15 == 0:

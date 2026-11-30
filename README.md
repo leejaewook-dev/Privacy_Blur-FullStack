@@ -17,7 +17,7 @@ Flutter Android 앱 + FastAPI AI 서버로 구성한 풀스택 버전이며,
                               → 등록자 판별(코사인 유사도, multi-centroid)
                               → 성별·나이 추정(genderage) → 얼굴 풀(StyleGAN2로 미리 생성·라벨링)에서
                                 성별·나이대가 맞고 닮지 않은 가상 얼굴 선택(사람마다 고정)
-                              → 5점 랜드마크 정렬 + 색 보정 + 페더링으로 얼굴 대체
+                              → inswapper로 표정·각도·조명은 유지하고 신원만 가상 인물로 교체
                               → 재식별 검사 · "AI-generated face" 표시 · H.264 인코딩
 [앱] 결과 비교 · 확인 필요 결정 · 직접 가리기 ─▶ [서버] 재합성
 ```
@@ -41,7 +41,7 @@ Flutter Android 앱 + FastAPI AI 서버로 구성한 풀스택 버전이며,
 
 ## 기술 스택
 - **앱**: Flutter 3.38 (Android), Riverpod 3, GoRouter, Dio, Google ML Kit Face Detection, video_player
-- **서버**: Python 3.10, FastAPI, OpenCV DNN (YuNet · SFace · InsightFace genderage), ffmpeg, SQLite — CPU만으로 동작
+- **서버**: Python 3.10, FastAPI, OpenCV DNN (YuNet · SFace · genderage), ONNX Runtime (inswapper_128 · ArcFace r50), ffmpeg, SQLite — CPU만으로 동작
 - **가상 얼굴 풀**: StyleGAN2-ADA (FFHQ)로 미리 생성한 68장(라벨링), 재생성 시에만 PyTorch 필요
 
 ## 구성
@@ -70,9 +70,10 @@ flutter run --dart-define=USE_MOCK=false --dart-define=BASE_URL=http://127.0.0.1
 
 ## 윤리·법적 고려
 - 대체 얼굴은 GAN이 만든 실존하지 않는 인물이며, 원래 사람·등록자와 닮지 않았는지 임베딩 유사도로 확인한 뒤 사용한다.
+- 얼굴 교체(face swap)는 딥페이크 기술이지만, 여기서는 실존 인물이 아닌 GAN 가상 인물만 신원으로 쓰고 목적은 비동의자 비식별화다.
 - 결과 영상에 "AI-generated face" 표시를 넣는다(생성형 AI 결과물 표시).
 - 얼굴만 바뀌므로 옷차림·목소리 등으로 신원이 드러날 수 있다는 한계를 안내한다.
 
 ## 모델 라이선스
-YuNet (MIT), SFace (Apache-2.0), InsightFace genderage (비상업·연구용), StyleGAN2-ADA FFHQ (NVIDIA Source Code License – 비상업·연구용).
+YuNet (MIT), SFace (Apache-2.0), InsightFace genderage·inswapper_128·ArcFace (비상업·연구용), StyleGAN2-ADA FFHQ (NVIDIA Source Code License – 비상업·연구용).
 상업적 이용 시 생성 모델 교체가 필요하다.

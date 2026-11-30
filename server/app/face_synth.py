@@ -3,22 +3,28 @@
 1) FacePool: StyleGAN2-ADA(FFHQ)로 미리 생성하고 사람이 라벨(성별·나이·사용 여부)을 단
    face_pool/ 의 얼굴 중에서, 영상 속 사람과 성별·나이대가 맞고 원래 사람·등록자와는
    닮지 않은 얼굴을 고른다(scripts/build_face_pool.py로 풀 재생성). 서버 실행에 PyTorch 불필요.
-2) FaceSwapper: 고른 얼굴의 5점 랜드마크(눈·코·입꼬리)를 영상 속 얼굴 랜드마크에 맞춰
-   아핀 변환으로 붙이고, LAB 색 보정 + 가장자리 페더링으로 합성한다.
-   표정·입 모양은 따라가지 않는 단순 방식(교체 모델 inswapper 등으로 업그레이드 가능).
+2) InSwapper: InsightFace inswapper_128로 원본 얼굴의 표정·각도·조명은 그대로 두고
+   신원만 풀 얼굴(가상 인물)로 바꾼다. 신원 벡터는 ArcFace(w600k_r50).
+   모델이 없으면 PasteSwapper(풀 얼굴을 2D로 붙이기)로 대체.
 
-생성 모델: NVIDIA StyleGAN2-ADA FFHQ (NVIDIA Source Code License, 비상업·연구용).
+모델: StyleGAN2-ADA FFHQ(NVIDIA Source Code License), inswapper_128·ArcFace(InsightFace) — 모두 비상업·연구용.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
+import threading
 
 import cv2
 import numpy as np
 
-from .config import FACE_POOL_DIR
+from .config import (
+    ARCFACE_R50_PATH,
+    FACE_POOL_DIR,
+    INSWAPPER_EMAP_PATH,
+    INSWAPPER_PATH,
+)
 
 log = logging.getLogger("face_synth")
 
@@ -103,8 +109,8 @@ def frontal_enough(lm5: np.ndarray) -> bool:
     return 0.22 <= r <= 0.78
 
 
-class FaceSwapper:
-    """한 사람(추적 ID)에 붙일 가상 얼굴 하나."""
+class PasteSwapper:
+    """(대체용) 풀 얼굴 사진을 2D로 붙이는 방식. inswapper 모델이 없을 때만 쓴다."""
 
     def __init__(self, src_bgr: np.ndarray, src_face_row: np.ndarray) -> None:
         self.src = src_bgr
@@ -164,6 +170,128 @@ class FaceSwapper:
         a = alpha[..., None]
         frame[y1:y2, x1:x2] = (warped.astype(np.float32) * a + roi.astype(np.float32) * (1 - a)).astype(np.uint8)
         return True
+
+
+# ---------------- inswapper (표정·각도·조명은 원본, 신원만 가상 인물) ----------------
+
+# ArcFace 5점 정렬 기준 좌표(112x112)
+_ARCFACE_DST = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366],
+                         [41.5493, 92.3655], [70.7299, 92.2041]], np.float32)
+
+
+def _align(lm5: np.ndarray, size: int) -> np.ndarray:
+    """InsightFace estimate_norm과 같은 닮음변환(112는 그대로, 128은 x+8)."""
+    dst = _ARCFACE_DST.copy()
+    if size % 112 != 0:
+        dst[:, 0] += 8.0 * size / 128
+        dst *= size / 128
+    else:
+        dst *= size / 112
+    M, _ = cv2.estimateAffinePartial2D(lm5.astype(np.float32), dst, method=cv2.LMEDS)
+    return M
+
+
+class _InswapModels:
+    def __init__(self) -> None:
+        import onnxruntime as ort  # 필요할 때만
+
+        opts = ort.SessionOptions()
+        opts.log_severity_level = 3
+        prov = ["CPUExecutionProvider"]
+        self.swap = ort.InferenceSession(str(INSWAPPER_PATH), opts, providers=prov)
+        self.arc = ort.InferenceSession(str(ARCFACE_R50_PATH), opts, providers=prov)
+        self.emap = np.load(INSWAPPER_EMAP_PATH).astype(np.float32)
+        self.lock = threading.Lock()
+
+    def identity(self, bgr: np.ndarray, lm5: np.ndarray) -> np.ndarray:
+        """ArcFace r50 신원 벡터 → inswapper 입력(latent)."""
+        M = _align(lm5, 112)
+        crop = cv2.warpAffine(bgr, M, (112, 112), borderValue=0)
+        x = (crop[:, :, ::-1].astype(np.float32) / 127.5 - 1.0).transpose(2, 0, 1)[None]
+        with self.lock:
+            e = self.arc.run(None, {self.arc.get_inputs()[0].name: x})[0][0]
+        e = e / (np.linalg.norm(e) + 1e-9)
+        lat = e.reshape(1, -1) @ self.emap
+        return (lat / (np.linalg.norm(lat) + 1e-9)).astype(np.float32)
+
+    def swap_crop(self, crop128: np.ndarray, latent: np.ndarray) -> np.ndarray:
+        x = (crop128[:, :, ::-1].astype(np.float32) / 255.0).transpose(2, 0, 1)[None]
+        with self.lock:
+            y = self.swap.run(None, {"target": x, "source": latent})[0][0]
+        return np.clip(y.transpose(1, 2, 0) * 255, 0, 255).astype(np.uint8)[:, :, ::-1]
+
+
+_insw: _InswapModels | None = None
+_insw_failed = False
+
+
+def _get_inswap() -> _InswapModels | None:
+    global _insw, _insw_failed
+    if _insw is None and not _insw_failed:
+        if INSWAPPER_PATH.exists() and ARCFACE_R50_PATH.exists() and INSWAPPER_EMAP_PATH.exists():
+            try:
+                _insw = _InswapModels()
+                log.info("inswapper 로드 완료")
+            except Exception:  # noqa: BLE001
+                log.exception("inswapper 로드 실패 → 2D 붙이기 방식 사용")
+                _insw_failed = True
+        else:
+            _insw_failed = True
+    return _insw
+
+
+class InSwapper:
+    """원본 얼굴의 표정·각도·조명은 두고 신원만 풀 얼굴(가상 인물)로 바꾼다."""
+
+    SIZE = 128
+
+    def __init__(self, models: _InswapModels, src_bgr: np.ndarray, src_face_row: np.ndarray) -> None:
+        self.m = models
+        self.latent = models.identity(src_bgr, _lm(src_face_row[4:14]))
+        # 붙일 때 쓸 마스크: 가장자리 10% 깎고 흐리게(턱·이마 경계 자연스럽게)
+        s = self.SIZE
+        mask = np.zeros((s, s), np.float32)
+        b = int(s * 0.1)
+        mask[b:s - b, b:s - b] = 1.0
+        self.mask = cv2.GaussianBlur(mask, (0, 0), s * 0.06)
+
+    def apply(self, frame: np.ndarray, dst_lm5: np.ndarray) -> bool:
+        M = _align(dst_lm5, self.SIZE)
+        if M is None:
+            return False
+        H, W = frame.shape[:2]
+        crop = cv2.warpAffine(frame, M, (self.SIZE, self.SIZE), borderValue=0)
+        fake = self.m.swap_crop(crop, self.latent)
+        IM = cv2.invertAffineTransform(M)
+        # 얼굴 주변 영역만 계산(속도)
+        corners = np.array([[0, 0, 1], [self.SIZE, 0, 1], [0, self.SIZE, 1], [self.SIZE, self.SIZE, 1]],
+                           np.float32) @ IM.T
+        x1, y1 = np.floor(corners.min(0)).astype(int)
+        x2, y2 = np.ceil(corners.max(0)).astype(int)
+        x1, y1, x2, y2 = max(0, x1), max(0, y1), min(W, x2), min(H, y2)
+        if x2 - x1 < 8 or y2 - y1 < 8:
+            return False
+        IM2 = IM.copy()
+        IM2[0, 2] -= x1
+        IM2[1, 2] -= y1
+        size = (x2 - x1, y2 - y1)
+        fake_w = cv2.warpAffine(fake, IM2, size, flags=cv2.INTER_LINEAR, borderValue=0)
+        a = cv2.warpAffine(self.mask, IM2, size, flags=cv2.INTER_LINEAR, borderValue=0)[..., None]
+        roi = frame[y1:y2, x1:x2].astype(np.float32)
+        frame[y1:y2, x1:x2] = (fake_w.astype(np.float32) * a + roi * (1 - a)).astype(np.uint8)
+        return True
+
+
+def make_swapper(src_bgr: np.ndarray, src_face_row: np.ndarray):
+    """inswapper가 있으면 InSwapper, 없으면 2D 붙이기(PasteSwapper)."""
+    m = _get_inswap()
+    if m is not None:
+        return InSwapper(m, src_bgr, src_face_row)
+    return PasteSwapper(src_bgr, src_face_row)
+
+
+def uses_inswapper() -> bool:
+    return _get_inswap() is not None
 
 
 def draw_ai_label(frame: np.ndarray) -> None:

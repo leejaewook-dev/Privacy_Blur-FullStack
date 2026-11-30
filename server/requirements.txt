@@ -5,5 +5,7 @@ opencv-python-headless>=4.9
 numpy>=1.26
 imageio-ffmpeg>=0.5
 httpx>=0.27
+onnxruntime>=1.17   # inswapper·ArcFace(얼굴 신원 교체)
+onnx>=1.15          # inswapper emap 추출(download_models.py)
 # 서버 실행에는 PyTorch가 필요 없다(가상 얼굴은 face_pool/의 미리 만든 얼굴을 쓴다).
 # 얼굴 풀을 다시 만들 때만: pip install -r requirements-pool.txt

@@ -1,14 +1,14 @@
 # PrivacyBlur 서버 (FastAPI)
 
 앱 계약: `../app/API_CONTRACT.md`. 저장은 SQLite 파일 하나 + 로컬 폴더(`data/`).
-서버 실행에 GPU·PyTorch는 필요 없다(CPU, OpenCV DNN만 사용).
+서버 실행에 GPU·PyTorch는 필요 없다(CPU, OpenCV DNN + ONNX Runtime).
 
 ## 실행
 ```
 cd server
 python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
-.venv\Scripts\python scripts\download_models.py      # YuNet·SFace·genderage (약 41MB)
+.venv\Scripts\python scripts\download_models.py      # YuNet·SFace·genderage·inswapper·ArcFace (약 770MB)
 .venv\Scripts\python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 API 문서: http://localhost:8000/docs
@@ -30,7 +30,7 @@ flutter run --dart-define=USE_MOCK=false --dart-define=BASE_URL=http://127.0.0.1
 | 등록자 판별 | OpenCV SFace 임베딩(기획서 ArcFace 자리), 사진별 벡터 모두 비교(multi-centroid), 새 ID·15프레임마다 재인식, 원본 τ=0.40 / 보정본 0.43, τ-0.06~τ는 "확인 필요" |
 | 성별·나이 추정 | InsightFace genderage를 15프레임마다 적용, 추적 ID별 평균(성별)·중앙값(나이) |
 | 가상 얼굴 선택 | 얼굴 풀에서 성별 → 나이대(≤35·≤55·그 이상) 순으로 맞추고, 원래 사람·등록자와 SFace 유사도 0.25 미만인 얼굴만. 추적이 끊긴 같은 사람(같은 프레임에 함께 안 나오고 유사도 ≥ 0.5)은 묶어서 같은 얼굴, 영상 안에서 얼굴 중복 없음, 작업·사람 기준으로 고정 |
-| 얼굴 대체 (app/face_synth.py) | 5점 랜드마크 아핀 정렬 + LAB 색 보정 + 타원 페더링, 랜드마크 EMA로 떨림 완화. 옆얼굴·작은 얼굴·과도한 찌그러짐은 블러 |
+| 얼굴 대체 (app/face_synth.py) | **inswapper_128**: 원본 얼굴을 ArcFace 정렬(128px)로 잘라 표정·각도·조명은 유지하고 신원만 풀 얼굴(ArcFace r50 벡터)로 바꾼 뒤 페더링 마스크로 되붙임. 랜드마크 EMA로 떨림 완화. 작은 얼굴은 블러. 모델이 없으면 2D 붙이기 방식으로 대체 |
 | 재식별 검사 | 바뀐 얼굴을 15프레임마다 SFace로 다시 인식해 원래 사람과 τ 이상이면 실패로 집계 → `reid_rate` |
 | 민감 텍스트(OCR+LLM) | **미구현** – 단계 건너뜀 |
 | 합성 | 가상 얼굴/모자이크/블러, 직접 가리기 영역(1.5초), "AI-generated face" 표시, ffmpeg로 H.264+원본 오디오 |
@@ -51,9 +51,10 @@ StyleGAN2-ADA(FFHQ)로 시드 0~119를 생성해 자동 필터(얼굴 1개·정�
 ```
 
 ## 알려진 한계
-- 2D 정렬이라 고개를 크게 들거나 숙인 장면은 어색할 수 있다(표정·입 모양도 원본을 따라가지 않음).
+- inswapper 출력이 128px라 고해상도 영상에서 바뀐 얼굴이 약간 부드럽게 보인다(얼굴 복원 모델 추가로 개선 가능).
+- CPU에서 느리다: 1080×1920 영상 기준 약 1.3 FPS(녹화 시연용으로는 충분).
 - genderage는 풀 라벨 기준 성별 정확도 97%(86/89), 프레임 오판은 추적 ID 평균으로 흡수.
 
 ## 모델 라이선스
-YuNet(MIT), SFace(Apache-2.0), InsightFace genderage(비상업·연구용), StyleGAN2-ADA FFHQ(NVIDIA Source Code License, 비상업·연구용).
-상업적 이용 시 genderage·얼굴 풀 생성 모델 교체가 필요하다.
+YuNet(MIT), SFace(Apache-2.0), InsightFace genderage·inswapper_128·ArcFace w600k_r50(비상업·연구용), StyleGAN2-ADA FFHQ(NVIDIA Source Code License, 비상업·연구용).
+상업적 이용 시 InsightFace 모델·얼굴 풀 생성 모델 교체가 필요하다.
