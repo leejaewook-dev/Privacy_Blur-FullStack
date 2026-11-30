@@ -9,8 +9,12 @@ import 'package:image_picker/image_picker.dart';
 import '../../shared/providers.dart';
 import '../../ui/theme.dart';
 import '../../ui/widgets.dart';
+import 'face_scan_page.dart';
 
 enum _PhotoCheck { checking, ok, noFace, manyFaces }
+
+/// 등록 방식: 얼굴 스캔(본인 추천) / 사진 고르기(지인)
+enum _Mode { scan, photos }
 
 class _Photo {
   _Photo(this.path);
@@ -18,7 +22,9 @@ class _Photo {
   _PhotoCheck check = _PhotoCheck.checking;
 }
 
-/// 얼굴 등록: 정면·좌·우 3~5장. 기기 안에서 ML Kit로 "얼굴이 정확히 1개인지" 먼저 검사한다.
+/// 얼굴 등록.
+/// - 얼굴 스캔: Face ID처럼 고개를 돌리며 여러 각도를 자동 촬영(본인 추천)
+/// - 사진: 3~5장 선택, 기기 안에서 ML Kit로 "얼굴이 정확히 1개인지" 먼저 검사(지인 등록용)
 class PersonRegisterPage extends ConsumerStatefulWidget {
   const PersonRegisterPage({super.key});
 
@@ -36,12 +42,23 @@ class _PersonRegisterPageState extends ConsumerState<PersonRegisterPage> {
   final _picker = ImagePicker();
   final _detector = FaceDetector(options: FaceDetectorOptions(performanceMode: FaceDetectorMode.accurate));
   bool _saving = false;
+  _Mode _mode = _Mode.scan;
+  List<String> _scanPaths = [];
 
   @override
   void initState() {
     super.initState();
     final people = ref.read(peopleProvider).value ?? [];
     if (people.isEmpty) _name.text = '나';
+  }
+
+  Future<void> _startScan() async {
+    final paths = await Navigator.of(context).push<List<String>>(
+      MaterialPageRoute(builder: (_) => const FaceScanPage(), fullscreenDialog: true),
+    );
+    if (paths == null || paths.isEmpty || !mounted) return;
+    setState(() => _scanPaths = paths);
+    if (_name.text.trim().isNotEmpty) await _save();
   }
 
   @override
@@ -54,7 +71,9 @@ class _PersonRegisterPageState extends ConsumerState<PersonRegisterPage> {
   int get _okCount => _photos.where((p) => p.check == _PhotoCheck.ok).length;
   bool get _checking => _photos.any((p) => p.check == _PhotoCheck.checking);
   bool get _canSave =>
-      !_saving && !_checking && _name.text.trim().isNotEmpty && _okCount >= _min;
+      !_saving &&
+      _name.text.trim().isNotEmpty &&
+      (_mode == _Mode.scan ? _scanPaths.isNotEmpty : !_checking && _okCount >= _min);
 
   Future<void> _add(ImageSource source) async {
     final remain = _max - _photos.length;
@@ -95,8 +114,9 @@ class _PersonRegisterPageState extends ConsumerState<PersonRegisterPage> {
   Future<void> _save() async {
     setState(() => _saving = true);
     try {
-      final paths =
-          _photos.where((p) => p.check == _PhotoCheck.ok).map((p) => p.path).toList();
+      final paths = _mode == _Mode.scan
+          ? _scanPaths
+          : _photos.where((p) => p.check == _PhotoCheck.ok).map((p) => p.path).toList();
       await ref.read(peopleProvider.notifier).register(_name.text.trim(), paths);
       if (!mounted) return;
       showSnack(context, '${_name.text.trim()}님을 등록했어요');
@@ -160,6 +180,64 @@ class _PersonRegisterPageState extends ConsumerState<PersonRegisterPage> {
             ),
           ),
           const SizedBox(height: 20),
+          SegmentedButton<_Mode>(
+            segments: const [
+              ButtonSegment(value: _Mode.scan, icon: Icon(Icons.face_unlock_outlined), label: Text('얼굴 스캔')),
+              ButtonSegment(value: _Mode.photos, icon: Icon(Icons.photo_library_outlined), label: Text('사진으로')),
+            ],
+            selected: {_mode},
+            showSelectedIcon: false,
+            onSelectionChanged: (v) => setState(() => _mode = v.first),
+          ),
+          const SizedBox(height: 16),
+          if (_mode == _Mode.scan) ..._scanSection() else ..._photoSection(),
+          const SizedBox(height: 16),
+          const InfoBanner(
+            text: '사진은 얼굴 특징값(벡터)을 만드는 데만 쓰고, 서버에는 벡터만 저장해요.',
+            icon: Icons.lock_outline,
+          ),
+        ],
+      ),
+      bottomNavigationBar: _bottom(),
+    );
+  }
+
+  List<Widget> _scanSection() => [
+        Material(
+          color: AppColors.primary.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(16),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: _saving ? null : _startScan,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 16),
+              child: Column(children: [
+                const Icon(Icons.face_unlock_outlined, size: 56, color: AppColors.primary),
+                const SizedBox(height: 10),
+                Text(_scanPaths.isEmpty ? '얼굴 스캔 시작' : '다시 스캔하기',
+                    style: const TextStyle(
+                        fontSize: 17, fontWeight: FontWeight.w700, color: AppColors.primary)),
+                const SizedBox(height: 6),
+                Text('휴대폰을 얼굴 앞에 들고, 원을 따라 고개를 천천히 돌리면\n여러 각도가 자동으로 찍혀요(약 10초).',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 13, color: Colors.grey.shade700, height: 1.4)),
+              ]),
+            ),
+          ),
+        ),
+        if (_scanPaths.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Text('찍힌 각도 ${_scanPaths.length}장',
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.ok)),
+          const SizedBox(height: 8),
+          ScanThumbs(paths: _scanPaths),
+        ],
+        const SizedBox(height: 12),
+        Text('옆모습까지 등록돼서 고개를 돌린 장면에서도 더 정확하게 알아봐요. 그 자리에 없는 지인은 "사진으로"를 쓰세요.',
+            style: TextStyle(fontSize: 12, color: Colors.grey.shade600, height: 1.4)),
+      ];
+
+  List<Widget> _photoSection() => [
           Row(children: [
             const Expanded(
               child: Text('얼굴 사진',
@@ -193,14 +271,9 @@ class _PersonRegisterPageState extends ConsumerState<PersonRegisterPage> {
                         : _EmptyTile(guide: _guides[i]),
             ],
           ),
-          const SizedBox(height: 16),
-          const InfoBanner(
-            text: '사진은 얼굴 특징값(512차원 벡터)을 만드는 데만 쓰고, 서버에는 벡터만 저장해요.',
-            icon: Icons.lock_outline,
-          ),
-        ],
-      ),
-      bottomNavigationBar: SafeArea(
+      ];
+
+  Widget _bottom() => SafeArea(
         minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
         child: FilledButton(
           onPressed: _canSave ? _save : null,
@@ -208,10 +281,14 @@ class _PersonRegisterPageState extends ConsumerState<PersonRegisterPage> {
               ? const SizedBox(
                   width: 22, height: 22,
                   child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white))
-              : Text(_okCount < _min ? '사진을 ${_min - _okCount}장 더 넣어 주세요' : '등록하기'),
+              : Text(_bottomLabel),
         ),
-      ),
-    );
+      );
+
+  String get _bottomLabel {
+    if (_name.text.trim().isEmpty) return '이름을 입력해 주세요';
+    if (_mode == _Mode.scan) return _scanPaths.isEmpty ? '먼저 얼굴을 스캔해 주세요' : '등록하기';
+    return _okCount < _min ? '사진을 ${_min - _okCount}장 더 넣어 주세요' : '등록하기';
   }
 }
 
