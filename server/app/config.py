@@ -1,0 +1,30 @@
+"""서버 설정. 환경변수로 덮어쓸 수 있다."""
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA_DIR = Path(os.getenv("PB_DATA_DIR", ROOT / "data"))
+MODEL_DIR = Path(os.getenv("PB_MODEL_DIR", ROOT / "models"))
+
+UPLOAD_DIR = DATA_DIR / "uploads"
+RESULT_DIR = DATA_DIR / "results"
+WORK_DIR = DATA_DIR / "work"
+DB_PATH = DATA_DIR / "privacyblur.sqlite3"
+
+YUNET_PATH = MODEL_DIR / "face_detection_yunet_2023mar.onnx"
+SFACE_PATH = MODEL_DIR / "face_recognition_sface_2021dec.onnx"
+
+MAX_UPLOAD_BYTES = int(os.getenv("PB_MAX_UPLOAD_MB", "500")) * 1024 * 1024
+
+# ---- 파이프라인 파라미터 (기획서 값 기준, SFace 코사인 스케일에 맞춤) ----
+TAU = float(os.getenv("PB_TAU", "0.40"))          # 원본 프레임 임베딩 기준
+TAU_ENH = float(os.getenv("PB_TAU_ENH", "0.43"))  # 보정 프레임 임베딩은 더 엄격
+DELTA = float(os.getenv("PB_DELTA", "0.06"))      # tau-delta ~ tau 구간 = "확인 필요"
+REID_INTERVAL = 15        # 같은 ID는 15프레임마다 다시 인식
+DET_SCORE = 0.6           # YuNet 탐지 점수 하한
+DET_MAX_SIDE = 640        # 탐지 입력 긴 변(속도용 축소)
+LOW_LIGHT_Y = 90          # 중앙 영역 휘도 중앙값이 이보다 낮으면 저조도
+MANUAL_MASK_MS = 1500     # 직접 가리기 영역 유지 시간
+
+for d in (UPLOAD_DIR, RESULT_DIR, WORK_DIR):
+    d.mkdir(parents=True, exist_ok=True)

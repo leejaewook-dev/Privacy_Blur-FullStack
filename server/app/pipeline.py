@@ -1,0 +1,400 @@
+"""영상 처리 파이프라인.
+
+  업로드 → 밝기 분석·저조도 보정 → 얼굴 탐지·추적 → 등록자 판별 → (민감 텍스트) → 합성
+
+- 탐지·추적·임베딩 결과는 work/<job_id>/tracks.json에 저장해 두고,
+  "확인 필요" 결정이나 직접 가리기가 바뀌면 합성 단계만 다시 돌린다.
+- 민감 텍스트(OCR+LLM)와 가상 얼굴 생성은 아직 미구현: 텍스트 단계는 건너뛰고,
+  가상 얼굴 모드는 강한 블러로 대체한다(리포트의 synthetic_faces=false).
+"""
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+import subprocess
+import time
+import traceback
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import cv2
+import imageio_ffmpeg
+import numpy as np
+
+from . import db
+from .config import (
+    DELTA,
+    LOW_LIGHT_Y,
+    MANUAL_MASK_MS,
+    REID_INTERVAL,
+    RESULT_DIR,
+    TAU,
+    TAU_ENH,
+    UPLOAD_DIR,
+    WORK_DIR,
+)
+from .face_models import get_models
+
+log = logging.getLogger("pipeline")
+
+STAGES = ["upload", "enhance", "detect", "identify", "text", "compose"]
+# 진행률 구간(시작, 끝)
+SPAN = {
+    "upload": (0.0, 0.05),
+    "enhance": (0.05, 0.08),
+    "detect": (0.08, 0.70),
+    "identify": (0.70, 0.73),
+    "text": (0.73, 0.75),
+    "compose": (0.75, 1.0),
+}
+
+
+def _progress(job_id: str, stage: str, frac: float) -> None:
+    a, b = SPAN[stage]
+    db.update_job(job_id, stage=stage, progress=round(a + (b - a) * min(max(frac, 0), 1), 4))
+
+
+# ---------------- 저조도 ----------------
+
+def probe_brightness(path: Path, samples: int = 30) -> float:
+    cap = cv2.VideoCapture(str(path))
+    n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 1
+    vals = []
+    for i in np.linspace(0, n - 1, min(samples, n)).astype(int):
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(i))
+        ok, f = cap.read()
+        if not ok:
+            continue
+        h, w = f.shape[:2]
+        roi = f[int(h * 0.1): int(h * 0.9), int(w * 0.1): int(w * 0.9)]
+        y = cv2.cvtColor(roi, cv2.COLOR_BGR2YCrCb)[:, :, 0]
+        vals.append(float(np.median(y)))
+    cap.release()
+    return float(np.median(vals)) if vals else 128.0
+
+
+def enhance(bgr: np.ndarray, target_y: float = 125.0) -> np.ndarray:
+    """CLAHE(휘도) + 자동 감마."""
+    ycc = cv2.cvtColor(bgr, cv2.COLOR_BGR2YCrCb)
+    y = ycc[:, :, 0]
+    y = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(y)
+    mean = max(float(y.mean()), 1.0)
+    gamma = np.clip(np.log(target_y / 255.0) / np.log(mean / 255.0), 0.4, 1.0)
+    lut = np.array([((i / 255.0) ** gamma) * 255 for i in range(256)], np.uint8)
+    ycc[:, :, 0] = cv2.LUT(y, lut)
+    return cv2.cvtColor(ycc, cv2.COLOR_YCrCb2BGR)
+
+
+# ---------------- 추적(IoU) ----------------
+
+def _iou(a, b) -> float:
+    ax2, ay2, bx2, by2 = a[0] + a[2], a[1] + a[3], b[0] + b[2], b[1] + b[3]
+    iw = max(0.0, min(ax2, bx2) - max(a[0], b[0]))
+    ih = max(0.0, min(ay2, by2) - max(a[1], b[1]))
+    inter = iw * ih
+    union = a[2] * a[3] + b[2] * b[3] - inter
+    return inter / union if union > 0 else 0.0
+
+
+@dataclass
+class Track:
+    tid: int
+    box: list[float]
+    last_frame: int
+    first_frame: int
+    frames: int = 0
+    sims: list[tuple[float, bool]] = field(default_factory=list)  # (유사도, 보정프레임 여부)
+    last_embed_frame: int = -10**9
+
+
+class IouTracker:
+    """간단한 IoU 매칭 추적기(ByteTrack 자리). 잠깐 놓쳐도 max_age 프레임까지 ID 유지."""
+
+    def __init__(self, iou_thr: float = 0.3, max_age: int = 20) -> None:
+        self.iou_thr, self.max_age = iou_thr, max_age
+        self.tracks: dict[int, Track] = {}
+        self._next = 1
+
+    def update(self, boxes: list[list[float]], frame: int) -> list[tuple[int, int]]:
+        """반환: [(box_index, track_id)]"""
+        live = [t for t in self.tracks.values() if frame - t.last_frame <= self.max_age]
+        pairs = sorted(
+            ((_iou(t.box, b), t.tid, i) for t in live for i, b in enumerate(boxes)), reverse=True
+        )
+        used_t, used_b, out = set(), set(), []
+        for iou, tid, i in pairs:
+            if iou < self.iou_thr or tid in used_t or i in used_b:
+                continue
+            used_t.add(tid)
+            used_b.add(i)
+            out.append((i, tid))
+        for i, b in enumerate(boxes):
+            if i not in used_b:
+                tid = self._next
+                self._next += 1
+                self.tracks[tid] = Track(tid, b, frame, frame)
+                out.append((i, tid))
+        for i, tid in out:
+            t = self.tracks[tid]
+            t.box, t.last_frame = boxes[i], frame
+            t.frames += 1
+        return out
+
+
+# ---------------- 1차: 탐지·추적·판별 ----------------
+
+def analyze(job_id: str) -> None:
+    job = db.get_job(job_id)
+    opts = job["options"]
+    src = UPLOAD_DIR / job["video_key"]
+    work = WORK_DIR / job_id
+    work.mkdir(parents=True, exist_ok=True)
+    models = get_models()
+    t0 = time.time()
+
+    # 등록자 기준 벡터(사진별 multi-centroid)
+    refs = []
+    for vecs in db.person_embeddings(opts.get("keep_person_ids", [])).values():
+        refs += [np.asarray(v, np.float32) for v in vecs]
+    refs_m = np.stack(refs) if refs else None
+
+    # 밝기 판단
+    _progress(job_id, "enhance", 0)
+    low = False
+    y_med = None
+    if opts.get("low_light_auto", True):
+        y_med = probe_brightness(src)
+        low = y_med < LOW_LIGHT_Y
+    _progress(job_id, "enhance", 1)
+
+    cap = cv2.VideoCapture(str(src))
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 1
+    tracker = IouTracker()
+    per_frame: list[list[list[float]]] = []  # 프레임별 [tid, x, y, w, h]
+    idx = 0
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        det_img = enhance(frame) if low else frame
+        faces = models.detect(det_img)
+        used_enh = low
+        if low and len(faces) == 0:  # 보정본에서 못 찾으면 원본으로 재시도(fallback)
+            faces = models.detect(frame)
+            det_img, used_enh = frame, False
+        boxes = [f[:4].tolist() for f in faces]
+        matches = tracker.update(boxes, idx)
+        row = []
+        for bi, tid in matches:
+            t = tracker.tracks[tid]
+            row.append([tid, *boxes[bi]])
+            need = idx - t.last_embed_frame >= REID_INTERVAL
+            if need and refs_m is not None and faces[bi][2] >= 24:
+                try:
+                    e = models.embed(det_img, faces[bi])
+                    t.sims.append((float(np.max(refs_m @ e)), used_enh))
+                    t.last_embed_frame = idx
+                except cv2.error:
+                    pass
+        per_frame.append(row)
+        idx += 1
+        if idx % 10 == 0:
+            _progress(job_id, "detect", idx / total)
+    cap.release()
+    _progress(job_id, "detect", 1)
+
+    # 등록자 판별: 표본별 (유사도 - 임계값) 평균으로 결정
+    _progress(job_id, "identify", 0)
+    decisions: dict[str, dict] = {}
+    review_items = []
+    for t in tracker.tracks.values():
+        if t.sims:
+            margins = [s - (TAU_ENH if enh else TAU) for s, enh in t.sims]
+            margin = float(np.mean(margins))
+            best = max(s for s, _ in t.sims)
+        else:
+            margin, best = -1.0, None  # 인식 못 한 얼굴은 보수적으로 가림
+        if margin >= 0:
+            verdict = "registered"
+        elif margin < -DELTA or t.frames < 3:
+            verdict = "other"
+        else:
+            verdict = "review"
+            review_items.append({
+                "id": f"face_{t.tid}",
+                "kind": "face",
+                "time_ms": int(t.first_frame / fps * 1000),
+                "title": "등록자와 비슷한 얼굴",
+                "detail": "등록자인지 확신하기 어려워 일단 가려 두었어요.",
+                "similarity": round(best, 3) if best is not None else None,
+                "decision": "mask",
+                "resolved": False,
+            })
+        decisions[str(t.tid)] = {
+            "verdict": verdict,
+            "first": t.first_frame,
+            "last": t.last_frame,
+            "frames": t.frames,
+            "best_sim": best,
+        }
+    _progress(job_id, "identify", 1)
+
+    (work / "tracks.json").write_text(json.dumps({
+        "fps": fps,
+        "frames": idx,
+        "low_light": low,
+        "y_median": y_med,
+        "per_frame": per_frame,
+        "tracks": decisions,
+        "analyze_sec": time.time() - t0,
+    }))
+    db.update_job(job_id, review_items=review_items)
+
+
+# ---------------- 2차: 합성 ----------------
+
+def _mosaic(img: np.ndarray, x1, y1, x2, y2) -> None:
+    roi = img[y1:y2, x1:x2]
+    if roi.size == 0:
+        return
+    h, w = roi.shape[:2]
+    small = cv2.resize(roi, (max(1, w // 12), max(1, h // 12)), interpolation=cv2.INTER_LINEAR)
+    img[y1:y2, x1:x2] = cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST)
+
+
+def _blur(img: np.ndarray, x1, y1, x2, y2) -> None:
+    roi = img[y1:y2, x1:x2]
+    if roi.size == 0:
+        return
+    k = max(31, (max(roi.shape[:2]) // 2) | 1)
+    img[y1:y2, x1:x2] = cv2.GaussianBlur(roi, (k, k), 0)
+
+
+def _merge(segs: list[list[int]]) -> list[list[int]]:
+    out: list[list[int]] = []
+    for s, e in sorted(segs):
+        if out and s <= out[-1][1] + 500:
+            out[-1][1] = max(out[-1][1], e)
+        else:
+            out.append([s, e])
+    return out
+
+
+def compose(job_id: str) -> None:
+    job = db.get_job(job_id)
+    opts = job["options"]
+    src = UPLOAD_DIR / job["video_key"]
+    work = WORK_DIR / job_id
+    info = json.loads((work / "tracks.json").read_text())
+    fps = info["fps"]
+    t0 = time.time()
+
+    # 사용자 결정 반영
+    keep_by_review = {
+        r["id"].split("_", 1)[1]
+        for r in job.get("review_items", [])
+        if r.get("decision") == "keep"
+    }
+    masked = {
+        tid
+        for tid, d in info["tracks"].items()
+        if d["verdict"] == "other" or (d["verdict"] == "review" and tid not in keep_by_review)
+    }
+    manual = job.get("manual_masks", [])
+    mode = opts.get("face_mode", "mosaic")
+    apply = _mosaic if mode == "mosaic" else _blur  # synthetic → 아직 블러로 대체
+
+    cap = cv2.VideoCapture(str(src))
+    tmp = work / "render_tmp.mp4"
+    writer = None
+    total = info["frames"] or 1
+    idx = 0
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        H, W = frame.shape[:2]
+        if writer is None:
+            writer = cv2.VideoWriter(str(tmp), cv2.VideoWriter_fourcc(*"mp4v"), fps, (W, H))
+        rows = info["per_frame"][idx] if idx < len(info["per_frame"]) else []
+        for tid, x, y, w, h in rows:
+            if str(int(tid)) not in masked:
+                continue
+            px, py = w * 0.15, h * 0.2  # 머리카락·턱까지 넉넉히
+            x1, y1 = int(max(0, x - px)), int(max(0, y - py))
+            x2, y2 = int(min(W, x + w + px)), int(min(H, y + h + py))
+            apply(frame, x1, y1, x2, y2)
+        now_ms = idx / fps * 1000
+        for m in manual:
+            if m["time_ms"] <= now_ms <= m["time_ms"] + MANUAL_MASK_MS:
+                half = m["size"] * W / 2
+                cx, cy = m["x"] * W, m["y"] * H
+                apply(frame, int(max(0, cx - half)), int(max(0, cy - half)),
+                      int(min(W, cx + half)), int(min(H, cy + half)))
+        writer.write(frame)
+        idx += 1
+        if idx % 15 == 0:
+            _progress(job_id, "compose", 0.9 * idx / total)
+    cap.release()
+    if writer is not None:
+        writer.release()
+
+    # H.264로 변환 + 원본 오디오 붙이기(안드로이드 재생 호환)
+    out = RESULT_DIR / f"{job_id}.mp4"
+    cmd = [
+        imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error",
+        "-i", str(tmp), "-i", str(src),
+        "-map", "0:v:0", "-map", "1:a:0?",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-shortest", "-movflags", "+faststart", str(out),
+    ]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        log.warning("ffmpeg 실패, mp4v 그대로 사용: %s", r.stderr[-500:])
+        shutil.copy(tmp, out)
+    tmp.unlink(missing_ok=True)
+
+    # 리포트
+    segs = [
+        [int(d["first"] / fps * 1000), int(d["last"] / fps * 1000)]
+        for tid, d in info["tracks"].items()
+        if tid in masked and d["frames"] >= 3
+    ]
+    kept = sum(1 for tid, d in info["tracks"].items() if tid not in masked and d["frames"] >= 3)
+    elapsed = info["analyze_sec"] + (time.time() - t0)
+    report = {
+        "masked_faces": sum(1 for tid in masked if info["tracks"][tid]["frames"] >= 3),
+        "kept_registered": kept,
+        "text_counts": {},
+        "segments": [{"start_ms": s, "end_ms": e, "kind": "face"} for s, e in _merge(segs)],
+        "processing_sec": round(elapsed, 2),
+        "fps": round(info["frames"] / elapsed, 2) if elapsed > 0 else 0,
+        "low_light_applied": bool(info["low_light"]),
+        "synthetic_faces": False,
+    }
+    db.update_job(job_id, report=report, result_key=out.name, result_version=int(time.time()),
+                  stage="compose", progress=1.0, status="done")
+
+
+# ---------------- 실행 진입점 ----------------
+
+def run_job(job_id: str) -> None:
+    try:
+        db.update_job(job_id, status="processing", stage="upload", progress=0.05)
+        analyze(job_id)
+        _progress(job_id, "text", 1)  # OCR+LLM 미구현 → 건너뜀
+        compose(job_id)
+    except Exception as e:  # noqa: BLE001
+        log.error("job %s 실패\n%s", job_id, traceback.format_exc())
+        db.update_job(job_id, status="failed", error_message=f"처리 중 오류: {e}")
+
+
+def rerender(job_id: str) -> None:
+    try:
+        db.update_job(job_id, status="processing", stage="compose", progress=0.75)
+        compose(job_id)
+    except Exception as e:  # noqa: BLE001
+        log.error("job %s 재합성 실패\n%s", job_id, traceback.format_exc())
+        db.update_job(job_id, status="failed", error_message=f"재합성 중 오류: {e}")

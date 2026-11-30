@@ -1,0 +1,19 @@
+# ---- server (Python) ----
+server/.venv/
+server/data/
+server/models/*.onnx
+__pycache__/
+*.pyc
+.env
+
+# ---- 개인정보 보호: 얼굴·영상 데이터는 올리지 않는다 ----
+*.mp4
+*.mov
+*.avi
+*.sqlite3
+*.npy
+
+# ---- OS / IDE ----
+.DS_Store
+Thumbs.db
+.vscode/

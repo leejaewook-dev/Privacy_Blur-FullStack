@@ -1,0 +1,251 @@
+"""PrivacyBlur API 서버 (앱 계약: app/API_CONTRACT.md)."""
+import logging
+import re
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import cv2
+import numpy as np
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, Field
+
+from . import db, pipeline
+from .config import MAX_UPLOAD_BYTES, RESULT_DIR, UPLOAD_DIR, WORK_DIR
+from .face_models import get_models
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("api")
+
+app = FastAPI(title="PrivacyBlur API", version="0.1.0")
+# 무거운 영상 처리는 한 번에 하나씩(기획서: 서버 한 대, 큐 없이 백그라운드 작업)
+worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pipeline")
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    db.init()
+    get_models()  # 모델 미리 로드(없으면 여기서 바로 에러)
+    # 서버가 꺼지며 멈춘 작업은 실패로 정리
+    for j in db.list_jobs():
+        if j.get("status") == "processing":
+            db.update_job(j["id"], status="failed", error_message="서버가 재시작되어 처리가 중단됐어요.")
+
+
+@app.get("/api/health")
+def health() -> dict:
+    return {"ok": True}
+
+
+# ---------------- 등록자 ----------------
+
+def _decode(data: bytes) -> np.ndarray | None:
+    arr = np.frombuffer(data, np.uint8)
+    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if img is None:
+        return None
+    h, w = img.shape[:2]
+    s = min(1.0, 1280 / max(h, w))
+    return cv2.resize(img, (int(w * s), int(h * s))) if s < 1 else img
+
+
+@app.get("/api/people")
+def list_people() -> dict:
+    return {"items": db.list_people()}
+
+
+@app.post("/api/people")
+async def register_person(name: str = Form(...), photos: list[UploadFile] = File(...)) -> dict:
+    """사진에서 얼굴 임베딩만 뽑아 저장(사진 원본은 저장하지 않음)."""
+    if not name.strip():
+        raise HTTPException(400, "이름을 입력해 주세요.")
+    models = get_models()
+    embeddings, failed = [], 0
+    for f in photos:
+        img = _decode(await f.read())
+        if img is None:
+            failed += 1
+            continue
+        faces = models.detect(img)
+        if len(faces) == 0:
+            failed += 1
+            continue
+        biggest = max(faces, key=lambda r: r[2] * r[3])
+        embeddings.append(models.embed(img, biggest).tolist())
+    if not embeddings:
+        raise HTTPException(400, "사진에서 얼굴을 찾지 못했어요. 얼굴이 잘 보이는 사진으로 다시 시도해 주세요.")
+    person = db.insert_person(str(uuid.uuid4()), name.strip(), embeddings)
+    person["failed_photos"] = failed
+    log.info("등록자 %s: 임베딩 %d개(실패 %d)", person["name"], len(embeddings), failed)
+    return person
+
+
+@app.delete("/api/people/{pid}", status_code=204)
+def delete_person(pid: str) -> Response:
+    if not db.delete_person(pid):
+        raise HTTPException(404, "등록자를 찾을 수 없어요.")
+    return Response(status_code=204)
+
+
+# ---------------- 업로드 (로컬 개발용 presigned 흉내) ----------------
+
+class PresignReq(BaseModel):
+    file_name: str
+    content_type: str = "video/mp4"
+    size: int = 0
+
+
+@app.post("/api/uploads/presign")
+def presign(req: PresignReq, request: Request) -> dict:
+    if req.size > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "영상이 너무 커요.")
+    ext = Path(req.file_name).suffix.lower() or ".mp4"
+    if not re.fullmatch(r"\.[a-z0-9]{1,5}", ext):
+        ext = ".mp4"
+    key = f"{uuid.uuid4().hex}{ext}"
+    # S3로 바꿀 때는 이 URL만 boto3 generate_presigned_url(PUT)로 교체하면 된다.
+    return {"key": key, "upload_url": str(request.base_url) + f"api/uploads/local/{key}"}
+
+
+@app.put("/api/uploads/local/{key}")
+async def upload_local(key: str, request: Request) -> dict:
+    if not re.fullmatch(r"[0-9a-f]{32}\.[a-z0-9]{1,5}", key):
+        raise HTTPException(400, "잘못된 키")
+    dst = UPLOAD_DIR / key
+    size = 0
+    with dst.open("wb") as f:
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > MAX_UPLOAD_BYTES:
+                f.close()
+                dst.unlink(missing_ok=True)
+                raise HTTPException(413, "영상이 너무 커요.")
+            f.write(chunk)
+    return {"key": key, "size": size}
+
+
+@app.get("/files/uploads/{key}")
+def get_upload(key: str) -> FileResponse:
+    p = UPLOAD_DIR / Path(key).name
+    if not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p, media_type="video/mp4")
+
+
+@app.get("/files/results/{name}")
+def get_result(name: str) -> FileResponse:
+    p = RESULT_DIR / Path(name).name
+    if not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p, media_type="video/mp4")
+
+
+# ---------------- 작업 ----------------
+
+class JobOptions(BaseModel):
+    keep_person_ids: list[str] = Field(default_factory=list)
+    face_mode: str = "mosaic"
+    text_types: list[str] = Field(default_factory=list)
+    low_light_auto: bool = True
+
+
+class CreateJobReq(BaseModel):
+    video_key: str
+    file_name: str = "video.mp4"
+    duration_ms: int = 0
+    options: JobOptions = Field(default_factory=JobOptions)
+
+
+def _public(job: dict, request: Request) -> dict:
+    base = str(request.base_url)
+    out = {k: v for k, v in job.items() if k not in ("video_key", "result_key")}
+    out["original_url"] = base + f"files/uploads/{job['video_key']}"
+    if job.get("result_key"):
+        # 재합성하면 버전이 바뀌어 앱이 새 영상을 받는다.
+        out["result_url"] = base + f"files/results/{job['result_key']}?v={job.get('result_version', 0)}"
+    return out
+
+
+@app.get("/api/jobs")
+def list_jobs(request: Request) -> dict:
+    return {"items": [_public(j, request) for j in db.list_jobs()]}
+
+
+@app.post("/api/jobs")
+def create_job(req: CreateJobReq, request: Request) -> dict:
+    if not (UPLOAD_DIR / Path(req.video_key).name).exists():
+        raise HTTPException(400, "업로드된 영상을 찾을 수 없어요.")
+    skipped = ["text"]  # OCR+LLM 단계는 아직 미구현
+    if not req.options.low_light_auto:
+        skipped.append("enhance")
+    job = {
+        "id": uuid.uuid4().hex,
+        "file_name": req.file_name,
+        "created_at": db.now_iso(),
+        "duration_ms": req.duration_ms,
+        "options": req.options.model_dump(),
+        "status": "processing",
+        "stage": "upload",
+        "progress": 0.05,
+        "skipped_stages": skipped,
+        "video_key": Path(req.video_key).name,
+        "review_items": [],
+        "manual_masks": [],
+    }
+    db.save_job(job)
+    worker.submit(pipeline.run_job, job["id"])
+    return _public(job, request)
+
+
+@app.get("/api/jobs/{jid}")
+def get_job(jid: str, request: Request) -> dict:
+    job = db.get_job(jid)
+    if not job:
+        raise HTTPException(404, "작업을 찾을 수 없어요.")
+    return _public(job, request)
+
+
+class Decision(BaseModel):
+    item_id: str
+    decision: str
+
+
+class ReviewReq(BaseModel):
+    decisions: list[Decision] = Field(default_factory=list)
+    manual_masks: list[dict] = Field(default_factory=list)
+
+
+@app.post("/api/jobs/{jid}/review")
+def submit_review(jid: str, req: ReviewReq, request: Request) -> dict:
+    job = db.get_job(jid)
+    if not job:
+        raise HTTPException(404, "작업을 찾을 수 없어요.")
+    if job["status"] == "processing":
+        raise HTTPException(409, "아직 처리 중이에요.")
+    dec = {d.item_id: d.decision for d in req.decisions}
+    items = [
+        {**it, "decision": dec[it["id"]], "resolved": True} if it["id"] in dec else it
+        for it in job.get("review_items", [])
+    ]
+    job = db.update_job(jid, review_items=items, manual_masks=req.manual_masks,
+                        status="processing", stage="compose", progress=0.75)
+    worker.submit(pipeline.rerender, jid)
+    return _public(job, request)
+
+
+@app.delete("/api/jobs/{jid}", status_code=204)
+def delete_job(jid: str) -> Response:
+    job = db.get_job(jid)
+    if not job:
+        raise HTTPException(404, "작업을 찾을 수 없어요.")
+    db.delete_job(jid)
+    (UPLOAD_DIR / job["video_key"]).unlink(missing_ok=True)
+    if job.get("result_key"):
+        (RESULT_DIR / job["result_key"]).unlink(missing_ok=True)
+    work = WORK_DIR / jid
+    if work.exists():
+        for f in work.iterdir():
+            f.unlink(missing_ok=True)
+        work.rmdir()
+    return Response(status_code=204)
