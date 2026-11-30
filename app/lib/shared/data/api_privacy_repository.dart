@@ -10,16 +10,29 @@ import 'privacy_repository.dart';
 /// FastAPI 서버와 통신하는 저장소. 엔드포인트는 API_CONTRACT.md에 정리했다.
 /// (백엔드 구현 전이라 아직 실서버로 검증하지 않았다.)
 class ApiPrivacyRepository implements PrivacyRepository {
-  ApiPrivacyRepository({Dio? dio})
+  ApiPrivacyRepository({String? baseUrl, Dio? dio})
       : _dio = dio ??
             Dio(BaseOptions(
-              baseUrl: Env.baseUrl,
+              baseUrl: baseUrl ?? Env.baseUrl,
               contentType: Headers.jsonContentType,
-              connectTimeout: const Duration(seconds: 30),
+              connectTimeout: const Duration(seconds: 15),
               receiveTimeout: const Duration(seconds: 60),
             ));
 
   final Dio _dio;
+
+  /// 서버 연결 확인(설정 화면).
+  static Future<bool> ping(String baseUrl) async {
+    try {
+      final res = await Dio(BaseOptions(
+        connectTimeout: const Duration(seconds: 4),
+        receiveTimeout: const Duration(seconds: 4),
+      )).get('${baseUrl.replaceAll(RegExp(r'/+$'), '')}/health');
+      return res.data is Map && res.data['ok'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   Map<String, dynamic> _map(dynamic d) => Map<String, dynamic>.from(d as Map);
 

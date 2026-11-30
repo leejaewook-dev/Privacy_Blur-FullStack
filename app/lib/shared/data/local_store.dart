@@ -36,6 +36,13 @@ class LocalStore {
     await _file.writeAsString(jsonEncode(_data));
   }
 
+  String? getString(String key) => _data[key] as String?;
+
+  Future<void> putString(String key, String value) async {
+    _data[key] = value;
+    await _file.writeAsString(jsonEncode(_data));
+  }
+
   /// 하위 폴더 경로(없으면 생성).
   Future<Directory> subDir(String name) async {
     final d = Directory(p.join(dir.path, name));

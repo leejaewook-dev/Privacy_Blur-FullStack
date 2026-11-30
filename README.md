@@ -61,11 +61,12 @@ python -m venv .venv
 .venv\Scripts\python scripts\download_models.py
 .venv\Scripts\python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 
-# 앱 (USB로 폰 연결)
-adb reverse tcp:8000 tcp:8000
+# 앱 (폰과 PC를 같은 와이파이에 연결, <PC IP>는 ipconfig로 확인)
 cd app
-flutter run --dart-define=USE_MOCK=false --dart-define=BASE_URL=http://127.0.0.1:8000/api
+flutter run --dart-define=USE_MOCK=false --dart-define=BASE_URL=http://<PC IP>:8000/api
 ```
+서버 주소는 앱 홈 화면 오른쪽 위 **서버 주소** 버튼에서도 바꿀 수 있다(다시 빌드 불필요, "연결 확인" 지원).
+USB로만 연결할 때는 `adb reverse tcp:8000 tcp:8000` 후 `http://127.0.0.1:8000/api`.
 서버 없이 화면만 보려면 `flutter run` (기본 Mock 모드).
 
 ## 윤리·법적 고려

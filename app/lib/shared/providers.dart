@@ -12,9 +12,25 @@ import 'data/privacy_repository.dart';
 /// main()에서 열어 override 한다.
 final localStoreProvider = Provider<LocalStore>((ref) => throw UnimplementedError());
 
+/// 서버 주소(앱 안에서 바꿀 수 있음, 기본값은 빌드 시 BASE_URL).
+final serverUrlProvider = NotifierProvider<ServerUrlNotifier, String>(ServerUrlNotifier.new);
+
+class ServerUrlNotifier extends Notifier<String> {
+  static const _key = 'server_url';
+
+  @override
+  String build() => ref.read(localStoreProvider).getString(_key) ?? Env.baseUrl;
+
+  Future<void> set(String url) async {
+    final v = url.trim().replaceAll(RegExp(r'/+$'), '');
+    await ref.read(localStoreProvider).putString(_key, v);
+    state = v;
+  }
+}
+
 final repositoryProvider = Provider<PrivacyRepository>((ref) {
   if (Env.useMock) return MockPrivacyRepository(ref.watch(localStoreProvider));
-  return ApiPrivacyRepository();
+  return ApiPrivacyRepository(baseUrl: ref.watch(serverUrlProvider));
 });
 
 // ---------------- 등록자 ----------------
@@ -25,7 +41,7 @@ class PeopleNotifier extends AsyncNotifier<List<Person>> {
   PrivacyRepository get _repo => ref.read(repositoryProvider);
 
   @override
-  Future<List<Person>> build() => _repo.listPeople();
+  Future<List<Person>> build() => ref.watch(repositoryProvider).listPeople();
 
   Future<void> register(String name, List<String> photoPaths) async {
     await _repo.registerPerson(name: name, photoPaths: photoPaths);
@@ -49,7 +65,7 @@ class JobsNotifier extends AsyncNotifier<List<Job>> {
   @override
   Future<List<Job>> build() async {
     ref.onDispose(() => _poll?.cancel());
-    final jobs = await _repo.listJobs();
+    final jobs = await ref.watch(repositoryProvider).listJobs(); // 서버 주소가 바뀌면 다시 불러옴
     _schedule(jobs);
     return jobs;
   }
@@ -88,7 +104,7 @@ class JobsNotifier extends AsyncNotifier<List<Job>> {
 // ---------------- 작업 단건(진행률 폴링) ----------------
 
 final jobProvider = StreamProvider.autoDispose.family<Job, String>((ref, id) async* {
-  final repo = ref.read(repositoryProvider);
+  final repo = ref.watch(repositoryProvider);
   while (true) {
     final job = await repo.getJob(id);
     yield job;

@@ -8,6 +8,7 @@ import '../../shared/providers.dart';
 import '../../shared/routes/app_router.dart';
 import '../../ui/theme.dart';
 import '../../ui/widgets.dart';
+import 'server_settings_dialog.dart';
 
 class HomePage extends ConsumerWidget {
   const HomePage({super.key});
@@ -25,6 +26,14 @@ class HomePage extends ConsumerWidget {
           SizedBox(width: 8),
           Text('PrivacyBlur'),
         ]),
+        actions: [
+          if (!Env.useMock)
+            IconButton(
+              tooltip: '서버 주소',
+              icon: const Icon(Icons.dns_outlined),
+              onPressed: () => showServerSettings(context),
+            ),
+        ],
       ),
       body: RefreshIndicator(
         onRefresh: () async {
@@ -80,10 +89,13 @@ class HomePage extends ConsumerWidget {
                 padding: EdgeInsets.all(24),
                 child: Center(child: CircularProgressIndicator()),
               ),
-              error: (e, _) => InfoBanner(
-                  text: '작업 목록을 불러오지 못했어요: $e',
-                  icon: Icons.error_outline,
-                  color: AppColors.warn),
+              error: (e, _) => GestureDetector(
+                onTap: () => showServerSettings(context),
+                child: const InfoBanner(
+                    text: '서버에 연결할 수 없어요. 눌러서 서버 주소를 확인해 주세요.',
+                    icon: Icons.wifi_off,
+                    color: AppColors.warn),
+              ),
             ),
           ],
         ),
