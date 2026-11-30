@@ -1,0 +1,614 @@
+[
+{
+"seed": 0,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 1,
+"gender": "M",
+"age": "middle",
+"ok": true
+},
+{
+"seed": 3,
+"gender": "M",
+"age": "young",
+"ok": false
+},
+{
+"seed": 4,
+"gender": "F",
+"age": "middle",
+"ok": true
+},
+{
+"seed": 5,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 6,
+"gender": "F",
+"age": "child",
+"ok": false
+},
+{
+"seed": 7,
+"gender": "F",
+"age": "middle",
+"ok": true
+},
+{
+"seed": 8,
+"gender": "M",
+"age": "senior",
+"ok": true
+},
+{
+"seed": 9,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 10,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 11,
+"gender": "M",
+"age": "middle",
+"ok": false
+},
+{
+"seed": 12,
+"gender": "M",
+"age": "young",
+"ok": true
+},
+{
+"seed": 14,
+"gender": "M",
+"age": "young",
+"ok": true
+},
+{
+"seed": 16,
+"gender": "M",
+"age": "child",
+"ok": false
+},
+{
+"seed": 17,
+"gender": "F",
+"age": "middle",
+"ok": false
+},
+{
+"seed": 18,
+"gender": "F",
+"age": "middle",
+"ok": true
+},
+{
+"seed": 19,
+"gender": "F",
+"age": "middle",
+"ok": false
+},
+{
+"seed": 20,
+"gender": "M",
+"age": "young",
+"ok": true
+},
+{
+"seed": 21,
+"gender": "F",
+"age": "middle",
+"ok": true
+},
+{
+"seed": 22,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 23,
+"gender": "M",
+"age": "middle",
+"ok": true
+},
+{
+"seed": 24,
+"gender": "M",
+"age": "young",
+"ok": true
+},
+{
+"seed": 25,
+"gender": "M",
+"age": "young",
+"ok": true
+},
+{
+"seed": 26,
+"gender": "F",
+"age": "middle",
+"ok": false
+},
+{
+"seed": 27,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 29,
+"gender": "M",
+"age": "child",
+"ok": false
+},
+{
+"seed": 30,
+"gender": "M",
+"age": "young",
+"ok": true
+},
+{
+"seed": 32,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 33,
+"gender": "M",
+"age": "young",
+"ok": true
+},
+{
+"seed": 34,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 35,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 36,
+"gender": "M",
+"age": "middle",
+"ok": true
+},
+{
+"seed": 37,
+"gender": "M",
+"age": "child",
+"ok": false
+},
+{
+"seed": 38,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 39,
+"gender": "M",
+"age": "middle",
+"ok": true
+},
+{
+"seed": 42,
+"gender": "F",
+"age": "middle",
+"ok": false
+},
+{
+"seed": 43,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 44,
+"gender": "M",
+"age": "child",
+"ok": false
+},
+{
+"seed": 46,
+"gender": "F",
+"age": "middle",
+"ok": true
+},
+{
+"seed": 47,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 48,
+"gender": "M",
+"age": "middle",
+"ok": true
+},
+{
+"seed": 49,
+"gender": "M",
+"age": "young",
+"ok": false
+},
+{
+"seed": 51,
+"gender": "M",
+"age": "middle",
+"ok": true
+},
+{
+"seed": 52,
+"gender": "F",
+"age": "middle",
+"ok": true
+},
+{
+"seed": 54,
+"gender": "F",
+"age": "senior",
+"ok": true
+},
+{
+"seed": 55,
+"gender": "M",
+"age": "middle",
+"ok": false
+},
+{
+"seed": 56,
+"gender": "M",
+"age": "young",
+"ok": false
+},
+{
+"seed": 57,
+"gender": "F",
+"age": "senior",
+"ok": true
+},
+{
+"seed": 58,
+"gender": "F",
+"age": "child",
+"ok": false
+},
+{
+"seed": 59,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 61,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 62,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 63,
+"gender": "F",
+"age": "senior",
+"ok": true
+},
+{
+"seed": 64,
+"gender": "M",
+"age": "middle",
+"ok": true
+},
+{
+"seed": 65,
+"gender": "M",
+"age": "middle",
+"ok": false
+},
+{
+"seed": 66,
+"gender": "M",
+"age": "young",
+"ok": true
+},
+{
+"seed": 67,
+"gender": "M",
+"age": "young",
+"ok": true
+},
+{
+"seed": 68,
+"gender": "M",
+"age": "middle",
+"ok": false
+},
+{
+"seed": 69,
+"gender": "M",
+"age": "senior",
+"ok": true
+},
+{
+"seed": 70,
+"gender": "M",
+"age": "senior",
+"ok": false
+},
+{
+"seed": 71,
+"gender": "M",
+"age": "middle",
+"ok": false
+},
+{
+"seed": 72,
+"gender": "F",
+"age": "child",
+"ok": false
+},
+{
+"seed": 73,
+"gender": "M",
+"age": "middle",
+"ok": true
+},
+{
+"seed": 74,
+"gender": "F",
+"age": "young",
+"ok": false
+},
+{
+"seed": 75,
+"gender": "M",
+"age": "middle",
+"ok": true
+},
+{
+"seed": 76,
+"gender": "M",
+"age": "young",
+"ok": true
+},
+{
+"seed": 77,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 78,
+"gender": "M",
+"age": "young",
+"ok": false
+},
+{
+"seed": 79,
+"gender": "M",
+"age": "senior",
+"ok": true
+},
+{
+"seed": 80,
+"gender": "M",
+"age": "child",
+"ok": false
+},
+{
+"seed": 81,
+"gender": "M",
+"age": "young",
+"ok": false
+},
+{
+"seed": 83,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 84,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 85,
+"gender": "F",
+"age": "middle",
+"ok": false
+},
+{
+"seed": 87,
+"gender": "M",
+"age": "child",
+"ok": false
+},
+{
+"seed": 88,
+"gender": "M",
+"age": "young",
+"ok": false
+},
+{
+"seed": 91,
+"gender": "M",
+"age": "middle",
+"ok": true
+},
+{
+"seed": 92,
+"gender": "F",
+"age": "child",
+"ok": false
+},
+{
+"seed": 94,
+"gender": "F",
+"age": "middle",
+"ok": true
+},
+{
+"seed": 96,
+"gender": "M",
+"age": "middle",
+"ok": false
+},
+{
+"seed": 97,
+"gender": "F",
+"age": "senior",
+"ok": true
+},
+{
+"seed": 98,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 99,
+"gender": "M",
+"age": "child",
+"ok": false
+},
+{
+"seed": 100,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 101,
+"gender": "F",
+"age": "middle",
+"ok": true
+},
+{
+"seed": 102,
+"gender": "F",
+"age": "young",
+"ok": false
+},
+{
+"seed": 103,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 104,
+"gender": "F",
+"age": "middle",
+"ok": true
+},
+{
+"seed": 105,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 106,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 107,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 108,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 109,
+"gender": "F",
+"age": "middle",
+"ok": true
+},
+{
+"seed": 110,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 111,
+"gender": "M",
+"age": "senior",
+"ok": true
+},
+{
+"seed": 112,
+"gender": "M",
+"age": "middle",
+"ok": false
+},
+{
+"seed": 113,
+"gender": "F",
+"age": "child",
+"ok": false
+},
+{
+"seed": 114,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 116,
+"gender": "M",
+"age": "middle",
+"ok": true
+},
+{
+"seed": 117,
+"gender": "M",
+"age": "middle",
+"ok": true
+},
+{
+"seed": 118,
+"gender": "F",
+"age": "young",
+"ok": true
+},
+{
+"seed": 119,
+"gender": "F",
+"age": "child",
+"ok": false
+}
+]

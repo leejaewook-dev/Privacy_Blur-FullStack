@@ -1,0 +1,5 @@
+# 얼굴 풀 재생성(scripts/build_face_pool.py) 전용. 서버 실행에는 필요 없다.
+# CPU 버전: pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch>=2.0
+pillow>=10
+scipy>=1.10

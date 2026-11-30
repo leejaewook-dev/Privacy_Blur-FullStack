@@ -5,7 +5,5 @@ opencv-python-headless>=4.9
 numpy>=1.26
 imageio-ffmpeg>=0.5
 httpx>=0.27
-# 가상 얼굴 생성(StyleGAN2). CPU 버전: pip install torch --index-url https://download.pytorch.org/whl/cpu
-torch>=2.0
-pillow>=10
-scipy>=1.10
+# 서버 실행에는 PyTorch가 필요 없다(가상 얼굴은 face_pool/의 미리 만든 얼굴을 쓴다).
+# 얼굴 풀을 다시 만들 때만: pip install -r requirements-pool.txt

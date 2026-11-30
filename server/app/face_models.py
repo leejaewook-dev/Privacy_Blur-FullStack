@@ -8,7 +8,7 @@ import threading
 import cv2
 import numpy as np
 
-from .config import DET_MAX_SIDE, DET_SCORE, SFACE_PATH, YUNET_PATH
+from .config import DET_MAX_SIDE, DET_SCORE, GENDERAGE_PATH, SFACE_PATH, YUNET_PATH
 
 
 class FaceModels:
@@ -19,7 +19,30 @@ class FaceModels:
             )
         self._det = cv2.FaceDetectorYN.create(str(YUNET_PATH), "", (320, 320), DET_SCORE, 0.3, 5000)
         self._rec = cv2.FaceRecognizerSF.create(str(SFACE_PATH), "")
+        # InsightFace genderage(선택): 없으면 성별 맞춤 없이 동작
+        self._ga = cv2.dnn.readNetFromONNX(str(GENDERAGE_PATH)) if GENDERAGE_PATH.exists() else None
         self._lock = threading.Lock()
+
+    @property
+    def has_genderage(self) -> bool:
+        return self._ga is not None
+
+    def genderage(self, bgr: np.ndarray, face_row: np.ndarray) -> tuple[float, int] | None:
+        """(남성 확률 0~1, 추정 나이). 모델이 없으면 None."""
+        if self._ga is None:
+            return None
+        x, y, w, h = face_row[:4]
+        cx, cy = x + w / 2, y + h / 2
+        s = 96 / (max(w, h) * 1.5)
+        M = np.array([[s, 0, 48 - cx * s], [0, s, 48 - cy * s]], np.float32)
+        crop = cv2.warpAffine(bgr, M, (96, 96))
+        # 모델 안에 정규화가 들어 있어 mean=0, std=1 (풀 라벨 기준 정확도 97% 확인)
+        blob = cv2.dnn.blobFromImage(crop, 1.0, (96, 96), (0, 0, 0), swapRB=True)
+        with self._lock:
+            self._ga.setInput(blob)
+            p = self._ga.forward()[0]
+        g = np.exp(p[:2] - p[:2].max())
+        return float(g[1] / g.sum()), int(round(float(p[2]) * 100))
 
     def detect(self, bgr: np.ndarray) -> np.ndarray:
         """얼굴 행렬(N x 15) 반환: x, y, w, h, 랜드마크 10개, score. 원본 좌표계."""

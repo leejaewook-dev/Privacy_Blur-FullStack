@@ -1,81 +1,90 @@
-"""가상 얼굴 생성(StyleGAN2) + 얼굴 대체 합성.
+"""가상 얼굴 선택(미리 만든 얼굴 풀) + 얼굴 대체 합성.
 
-1) FaceGenerator: StyleGAN2-ADA(FFHQ)로 실존하지 않는 얼굴을 만든다(시드 고정 → 재합성해도 같은 얼굴).
-2) FaceSwapper: 생성 얼굴의 5점 랜드마크(눈·코·입꼬리)를 영상 속 얼굴 랜드마크에 맞춰
-   닮음변환(회전·크기·이동)으로 붙이고, LAB 색 보정 + 가장자리 페더링으로 합성한다.
+1) FacePool: StyleGAN2-ADA(FFHQ)로 미리 생성하고 사람이 라벨(성별·나이·사용 여부)을 단
+   face_pool/ 의 얼굴 중에서, 영상 속 사람과 성별·나이대가 맞고 원래 사람·등록자와는
+   닮지 않은 얼굴을 고른다(scripts/build_face_pool.py로 풀 재생성). 서버 실행에 PyTorch 불필요.
+2) FaceSwapper: 고른 얼굴의 5점 랜드마크(눈·코·입꼬리)를 영상 속 얼굴 랜드마크에 맞춰
+   아핀 변환으로 붙이고, LAB 색 보정 + 가장자리 페더링으로 합성한다.
    표정·입 모양은 따라가지 않는 단순 방식(교체 모델 inswapper 등으로 업그레이드 가능).
 
-모델: NVIDIA StyleGAN2-ADA FFHQ (NVIDIA Source Code License, 비상업·연구용).
+생성 모델: NVIDIA StyleGAN2-ADA FFHQ (NVIDIA Source Code License, 비상업·연구용).
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
-import pickle
-import sys
-import threading
 
 import cv2
 import numpy as np
 
-from .config import STYLEGAN_CODE_DIR, STYLEGAN_PKL
+from .config import FACE_POOL_DIR
 
 log = logging.getLogger("face_synth")
 
 
-# ---------------- 생성기 ----------------
+# ---------------- 얼굴 풀 ----------------
 
-class FaceGenerator:
+def age_group(age: int | None) -> str | None:
+    if age is None:
+        return None
+    return "young" if age <= 35 else "middle" if age <= 55 else "senior"
+
+
+class FacePool:
     def __init__(self) -> None:
-        self._G = None
-        self._lock = threading.Lock()
-        self._failed = False
+        self.items: list[dict] = []
+        cand_p, label_p = FACE_POOL_DIR / "candidates.json", FACE_POOL_DIR / "labels.json"
+        if not cand_p.exists() or not label_p.exists():
+            log.warning("얼굴 풀이 없어 가상 얼굴 대신 블러를 씁니다(scripts/build_face_pool.py).")
+            return
+        cands = {c["seed"]: c for c in json.loads(cand_p.read_text())}
+        for lab in json.loads(label_p.read_text()):
+            c = cands.get(lab["seed"])
+            img = FACE_POOL_DIR / "img" / f"{lab['seed']}.jpg"
+            if lab.get("ok") and c and img.exists():
+                self.items.append({
+                    **lab,
+                    "img": img,
+                    "face_row": np.asarray(c["face_row"], np.float32),
+                    "embedding": np.asarray(c["embedding"], np.float32),
+                })
+        log.info("얼굴 풀 %d개 로드", len(self.items))
 
     @property
     def available(self) -> bool:
-        return STYLEGAN_PKL.exists() and STYLEGAN_CODE_DIR.exists() and not self._failed
+        return bool(self.items)
 
-    def _load(self):
-        if self._G is not None or self._failed:
-            return self._G
-        try:
-            import torch  # noqa: F401  (무거워서 필요할 때만 import)
+    def choose(self, key: str, gender: str | None, age: int | None,
+               avoid: list[np.ndarray], used: set[int], max_sim: float) -> dict | None:
+        """성별 → 나이대 순으로 맞는 후보 중 닮지 않은 얼굴을 key로 고정 선택(재합성해도 같은 얼굴)."""
+        def ok(it):
+            if it["seed"] in used:
+                return False
+            return all(float(np.dot(it["embedding"], a)) < max_sim for a in avoid)
 
-            if str(STYLEGAN_CODE_DIR) not in sys.path:
-                sys.path.insert(0, str(STYLEGAN_CODE_DIR))
-            with open(STYLEGAN_PKL, "rb") as f:
-                self._G = pickle.load(f)["G_ema"].eval().float()
-            log.info("StyleGAN2 로드 완료")
-        except Exception:  # noqa: BLE001
-            log.exception("StyleGAN2 로드 실패 → 가상 얼굴 대신 블러 사용")
-            self._failed = True
-        return self._G
-
-    def generate(self, seed: int, size: int = 512) -> np.ndarray | None:
-        """BGR 얼굴 이미지(size x size). 실패 시 None."""
-        with self._lock:
-            G = self._load()
-            if G is None:
-                return None
-            import torch
-
-            z = torch.from_numpy(np.random.RandomState(seed % (2**32)).randn(1, G.z_dim)).float()
-            with torch.no_grad():
-                img = G(z, None, truncation_psi=0.6, noise_mode="const", force_fp32=True)
-            rgb = (img.permute(0, 2, 3, 1) * 127.5 + 128).clamp(0, 255).to(torch.uint8)[0].numpy()
-        return cv2.resize(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), (size, size), interpolation=cv2.INTER_AREA)
+        grp = age_group(age)
+        tiers = [
+            [it for it in self.items if it["gender"] == gender and it["age"] == grp],
+            [it for it in self.items if it["gender"] == gender],
+            self.items,
+        ] if gender else [self.items]
+        for tier in tiers:
+            pool = [it for it in tier if ok(it)]
+            if pool:
+                h = int(hashlib.sha256(key.encode()).hexdigest()[:8], 16)
+                return pool[h % len(pool)]
+        return None
 
 
-_gen = FaceGenerator()
+_pool: FacePool | None = None
 
 
-def get_generator() -> FaceGenerator:
-    return _gen
-
-
-def track_seed(job_id: str, tid: str, attempt: int = 0) -> int:
-    h = hashlib.sha256(f"{job_id}:{tid}:{attempt}".encode()).hexdigest()
-    return int(h[:8], 16)
+def get_pool() -> FacePool:
+    global _pool
+    if _pool is None:
+        _pool = FacePool()
+    return _pool
 
 
 # ---------------- 합성 ----------------
@@ -107,7 +116,7 @@ class FaceSwapper:
         mouth_c = (lm + rm) / 2
         center = (eye_c + mouth_c) / 2
         eye_dist = float(np.linalg.norm(re - le))
-        axes = (int(eye_dist * 0.92), int(np.linalg.norm(mouth_c - eye_c) * 1.3))
+        axes = (int(eye_dist * 0.82), int(np.linalg.norm(mouth_c - eye_c) * 1.3))
         angle = float(np.degrees(np.arctan2(re[1] - le[1], re[0] - le[0])))
         mask = np.zeros((h, w), np.float32)
         cv2.ellipse(mask, (int(center[0]), int(center[1] + eye_dist * 0.05)), axes, angle, 0, 360, 1.0, -1)
@@ -122,7 +131,7 @@ class FaceSwapper:
             return False
         # 과도한 찌그러짐(옆얼굴·랜드마크 오류)은 거부 → 호출부에서 블러
         sx, sy = np.linalg.norm(M[:, 0]), np.linalg.norm(M[:, 1])
-        if not (0.55 <= sy / max(sx, 1e-6) <= 1.6):
+        if not (0.8 <= sy / max(sx, 1e-6) <= 1.4):
             return False
         H, W = frame.shape[:2]
         # 작업 영역만 계산(속도)

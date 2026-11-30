@@ -13,10 +13,12 @@ DB_PATH = DATA_DIR / "privacyblur.sqlite3"
 
 YUNET_PATH = MODEL_DIR / "face_detection_yunet_2023mar.onnx"
 SFACE_PATH = MODEL_DIR / "face_recognition_sface_2021dec.onnx"
+GENDERAGE_PATH = MODEL_DIR / "insightface_genderage.onnx"   # 성별·나이 추정(가상 얼굴 맞춤용)
 STYLEGAN_PKL = MODEL_DIR / "stylegan2_ffhq.pkl"
+FACE_POOL_DIR = ROOT / "face_pool"   # 미리 생성해 라벨을 단 가상 얼굴(git에 포함)
 STYLEGAN_CODE_DIR = ROOT / "third_party" / "stylegan2-ada-pytorch"
-SYNTH_MAX_SIM = 0.25      # 생성 얼굴이 원래 사람·등록자와 이 이상 닮으면 탈락
-SYNTH_CANDIDATES = int(os.getenv("PB_SYNTH_CANDIDATES", "8"))  # 사람당 생성 후보 수(CPU 약 1초/개)
+SYNTH_MAX_SIM = 0.25      # 풀 얼굴이 원래 사람·등록자와 이 이상 닮으면 탈락
+SAME_PERSON_SIM = 0.5     # 끊긴 추적 ID를 같은 사람으로 묶는 임베딩 유사도
 
 MAX_UPLOAD_BYTES = int(os.getenv("PB_MAX_UPLOAD_MB", "500")) * 1024 * 1024
 

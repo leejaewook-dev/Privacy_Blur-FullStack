@@ -4,8 +4,8 @@
 
 - 탐지·추적·임베딩 결과는 work/<job_id>/tracks.json에 저장해 두고,
   "확인 필요" 결정이나 직접 가리기가 바뀌면 합성 단계만 다시 돌린다.
-- 가상 얼굴 모드: 가릴 사람마다 StyleGAN2로 얼굴을 만들어 랜드마크 정렬로 대체한다
-  (face_synth.py). 옆얼굴·작은 얼굴·모델 없음은 블러로 대체.
+- 가상 얼굴 모드: 가릴 사람마다 얼굴 풀(StyleGAN2로 미리 생성·라벨링)에서 성별·나이대가 맞는 얼굴을 골라 랜드마크 정렬로 대체한다
+  (face_synth.py). 옆얼굴·작은 얼굴·풀 없음은 블러로 대체.
 - 민감 텍스트(OCR+LLM)는 아직 미구현: 텍스트 단계는 건너뛴다.
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ from .config import (
     MANUAL_MASK_MS,
     REID_INTERVAL,
     RESULT_DIR,
-    SYNTH_CANDIDATES,
+    SAME_PERSON_SIM,
     SYNTH_MAX_SIM,
     TAU,
     TAU_ENH,
@@ -38,7 +38,7 @@ from .config import (
     WORK_DIR,
 )
 from .face_models import get_models
-from .face_synth import FaceSwapper, draw_ai_label, frontal_enough, get_generator, track_seed
+from .face_synth import FaceSwapper, draw_ai_label, frontal_enough, get_pool
 
 log = logging.getLogger("pipeline")
 
@@ -178,6 +178,7 @@ def analyze(job_id: str) -> None:
     tracker = IouTracker()
     per_frame: list[list[list[float]]] = []  # 프레임별 [tid, x, y, w, h, lm*10]
     emb_sum: dict[int, np.ndarray] = {}      # 추적 ID별 임베딩 합(가상 얼굴 재식별 검사용)
+    ga_votes: dict[int, list[tuple[float, int]]] = {}  # 추적 ID별 (남성 확률, 나이) 표본
     idx = 0
     while True:
         ok, frame = cap.read()
@@ -203,6 +204,9 @@ def analyze(job_id: str) -> None:
                     t.last_embed_frame = idx
                     emb_sum.setdefault(tid, np.zeros_like(e))
                     emb_sum[tid] += e
+                    ga = models.genderage(frame, faces[bi])  # 가상 얼굴 성별·나이 맞춤용
+                    if ga is not None:
+                        ga_votes.setdefault(tid, []).append(ga)
                     if refs_m is not None:
                         t.sims.append((float(np.max(refs_m @ e)), used_enh))
                 except cv2.error:
@@ -251,6 +255,10 @@ def analyze(job_id: str) -> None:
             "frames": t.frames,
             "best_sim": best,
             "embedding": emb,
+            # 표본 평균으로 성별(프레임별 오판을 다수결로 흡수), 나이는 중앙값
+            "gender": (("M" if np.mean([g for g, _ in ga_votes[t.tid]]) >= 0.5 else "F")
+                       if t.tid in ga_votes else None),
+            "age": int(np.median([a for _, a in ga_votes[t.tid]])) if t.tid in ga_votes else None,
         }
     _progress(job_id, "identify", 1)
 
@@ -287,40 +295,63 @@ def _blur(img: np.ndarray, x1, y1, x2, y2) -> None:
 
 
 def _prepare_swappers(job_id: str, info: dict, masked: set[str]) -> dict[str, FaceSwapper]:
-    """가릴 사람마다 가상 얼굴 하나씩 생성. 원래 사람·등록자와 닮으면 다른 시드로 다시 만든다."""
-    gen = get_generator()
-    if not gen.available:
-        log.warning("StyleGAN2 모델이 없어 가상 얼굴 대신 블러를 씁니다.")
+    """가릴 사람마다 얼굴 풀에서 성별·나이대가 맞고 원래 사람·등록자와 닮지 않은 얼굴을 고른다.
+    같은 영상 안에서는 서로 다른 얼굴을 쓰고, 작업·ID로 고정해 재합성해도 같은 얼굴이 나온다."""
+    pool = get_pool()
+    if not pool.available:
         return {}
-    models = get_models()
     refs = [np.asarray(r, np.float32) for r in info.get("refs", [])]
+    tracks = info["tracks"]
+    tids = sorted((t for t in masked if tracks[t]["frames"] >= 3), key=int)
+
+    # 추적이 끊겨 ID가 바뀐 같은 사람은 하나로 묶는다(시간이 겹치지 않고 임베딩이 충분히 비슷하면).
+    group = {t: t for t in tids}
+
+    def root(t):
+        while group[t] != t:
+            t = group[t]
+        return t
+
+    seen: dict[str, set[int]] = {t: set() for t in tids}  # ID별 등장 프레임
+    for fi, rows in enumerate(info["per_frame"]):
+        for r in rows:
+            k = str(int(r[0]))
+            if k in seen:
+                seen[k].add(fi)
+    for i, a in enumerate(tids):
+        for b in tids[i + 1:]:
+            ta, tb = tracks[a], tracks[b]
+            if ta.get("embedding") is None or tb.get("embedding") is None:
+                continue
+            overlap = bool(seen[a] & seen[b])  # 같은 프레임에 함께 나오면 다른 사람
+            sim = float(np.dot(np.asarray(ta["embedding"]), np.asarray(tb["embedding"])))
+            if not overlap and sim >= SAME_PERSON_SIM:
+                group[root(b)] = root(a)
+
     out: dict[str, FaceSwapper] = {}
-    for tid in sorted(masked, key=int):
-        if info["tracks"][tid]["frames"] < 3:
-            continue
-        orig = info["tracks"][tid].get("embedding")
-        orig_v = np.asarray(orig, np.float32) if orig is not None else None
-        avoid = refs + ([orig_v] if orig_v is not None else [])
-        # 원래 사람·등록자와 닮지 않은 첫 후보를 쓴다.
-        # (SFace 유사도가 가장 높은 후보를 고르는 방식은 성별·나이를 맞추지 못해 폐기.
-        #  성별·나이 맞춤은 속성 분류가 필요 → TODO)
-        best = None  # (점수, img, face_row, sim)
-        for attempt in range(SYNTH_CANDIDATES):
-            img = gen.generate(track_seed(job_id, tid, attempt))
-            if img is None:
-                return out  # 생성기 로드 실패
-            faces = models.detect(img)
-            if len(faces) != 1:
+    by_group: dict[str, FaceSwapper] = {}
+    used: set[int] = set()
+    for tid in tids:
+        g = root(tid)
+        if g not in by_group:
+            members = [t for t in tids if root(t) == g]
+            embs = [np.asarray(tracks[t]["embedding"], np.float32) for t in members
+                    if tracks[t].get("embedding") is not None]
+            votes = [t for t in members if tracks[t].get("gender")]
+            gender = None
+            if votes:  # 묶음 안에서 프레임 수가 많은 쪽 판정을 따른다
+                gender = max(votes, key=lambda t: tracks[t]["frames"])
+                gender = tracks[gender]["gender"]
+            ages = [tracks[t]["age"] for t in members if tracks[t].get("age") is not None]
+            it = pool.choose(f"{job_id}:{g}", gender, int(np.median(ages)) if ages else None,
+                             refs + embs, used, SYNTH_MAX_SIM)
+            if it is None:
                 continue
-            e = models.embed(img, faces[0])
-            worst = max((float(np.dot(e, a)) for a in avoid), default=0.0)
-            if worst >= SYNTH_MAX_SIM:
-                continue
-            best = (-attempt, img, faces[0], worst)
-            break
-        if best is not None:
-            out[tid] = FaceSwapper(best[1], best[2])
-            log.info("job %s track %s: 가상 얼굴 선택(원래 사람과 유사도 %.2f)", job_id, tid, best[3])
+            used.add(it["seed"])
+            by_group[g] = FaceSwapper(cv2.imread(str(it["img"])), it["face_row"])
+            log.info("job %s 사람 %s(ID %s, %s, %s세) → 풀 얼굴 %d(%s, %s)", job_id, g, members, gender,
+                     ages and int(np.median(ages)), it["seed"], it["gender"], it["age"])
+        out[tid] = by_group[g]
     return out
 
 
