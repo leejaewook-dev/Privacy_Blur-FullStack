@@ -30,6 +30,7 @@ from .config import (
     MANUAL_MASK_MS,
     REID_INTERVAL,
     RESULT_DIR,
+    SYNTH_CANDIDATES,
     SYNTH_MAX_SIM,
     TAU,
     TAU_ENH,
@@ -298,8 +299,13 @@ def _prepare_swappers(job_id: str, info: dict, masked: set[str]) -> dict[str, Fa
         if info["tracks"][tid]["frames"] < 3:
             continue
         orig = info["tracks"][tid].get("embedding")
-        avoid = refs + ([np.asarray(orig, np.float32)] if orig is not None else [])
-        for attempt in range(5):
+        orig_v = np.asarray(orig, np.float32) if orig is not None else None
+        avoid = refs + ([orig_v] if orig_v is not None else [])
+        # 원래 사람·등록자와 닮지 않은 첫 후보를 쓴다.
+        # (SFace 유사도가 가장 높은 후보를 고르는 방식은 성별·나이를 맞추지 못해 폐기.
+        #  성별·나이 맞춤은 속성 분류가 필요 → TODO)
+        best = None  # (점수, img, face_row, sim)
+        for attempt in range(SYNTH_CANDIDATES):
             img = gen.generate(track_seed(job_id, tid, attempt))
             if img is None:
                 return out  # 생성기 로드 실패
@@ -308,10 +314,13 @@ def _prepare_swappers(job_id: str, info: dict, masked: set[str]) -> dict[str, Fa
                 continue
             e = models.embed(img, faces[0])
             worst = max((float(np.dot(e, a)) for a in avoid), default=0.0)
-            if worst < SYNTH_MAX_SIM:
-                out[tid] = FaceSwapper(img, faces[0])
-                log.info("job %s track %s: 가상 얼굴 생성(시도 %d, 최대 유사도 %.2f)", job_id, tid, attempt, worst)
-                break
+            if worst >= SYNTH_MAX_SIM:
+                continue
+            best = (-attempt, img, faces[0], worst)
+            break
+        if best is not None:
+            out[tid] = FaceSwapper(best[1], best[2])
+            log.info("job %s track %s: 가상 얼굴 선택(원래 사람과 유사도 %.2f)", job_id, tid, best[3])
     return out
 
 

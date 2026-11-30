@@ -107,17 +107,22 @@ class FaceSwapper:
         mouth_c = (lm + rm) / 2
         center = (eye_c + mouth_c) / 2
         eye_dist = float(np.linalg.norm(re - le))
-        axes = (int(eye_dist * 0.92), int(np.linalg.norm(mouth_c - eye_c) * 1.45))
+        axes = (int(eye_dist * 0.92), int(np.linalg.norm(mouth_c - eye_c) * 1.3))
         angle = float(np.degrees(np.arctan2(re[1] - le[1], re[0] - le[0])))
         mask = np.zeros((h, w), np.float32)
-        cv2.ellipse(mask, (int(center[0]), int(center[1] + eye_dist * 0.12)), axes, angle, 0, 360, 1.0, -1)
+        cv2.ellipse(mask, (int(center[0]), int(center[1] + eye_dist * 0.05)), axes, angle, 0, 360, 1.0, -1)
         k = max(3, int(eye_dist * 0.55) | 1)
         self.mask = cv2.GaussianBlur(mask, (k, k), 0)
 
     def apply(self, frame: np.ndarray, dst_lm5: np.ndarray) -> bool:
         """frame을 제자리에서 수정. 성공하면 True."""
-        M, _ = cv2.estimateAffinePartial2D(self.src_pts, dst_lm5, method=cv2.LMEDS)
+        # 완전 아핀(6자유도): 고개를 들거나 숙일 때 세로로 짧아지는 원근을 따라가게 한다.
+        M, _ = cv2.estimateAffine2D(self.src_pts, dst_lm5, method=cv2.LMEDS)
         if M is None:
+            return False
+        # 과도한 찌그러짐(옆얼굴·랜드마크 오류)은 거부 → 호출부에서 블러
+        sx, sy = np.linalg.norm(M[:, 0]), np.linalg.norm(M[:, 1])
+        if not (0.55 <= sy / max(sx, 1e-6) <= 1.6):
             return False
         H, W = frame.shape[:2]
         # 작업 영역만 계산(속도)
