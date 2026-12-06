@@ -37,7 +37,7 @@ Flutter Android 앱 + FastAPI AI 서버로 구성한 풀스택 버전이며,
 | 촬영 미리보기 (실시간 얼굴 표시 + 녹화) | 앱 ML Kit | 완료 |
 | 처리 리포트 (가린 수 · 등장 구간 · FPS · 재식별률) | 앱 + 서버 | 완료 |
 | 민감 텍스트 (OCR + LLM) | 서버 | 예정 |
-| 클라우드 배포 | – | 예정 |
+| AWS 배포 구성 (EC2 + S3 presigned, IAM 역할, 자동 꺼짐, 생성·삭제 스크립트) | deploy/ | 완료 · S3는 moto 테스트로 검증, 실제 배포는 시연 때 |
 
 ## 기술 스택
 - **앱**: Flutter 3.38 (Android), Riverpod 3, GoRouter, Dio, Google ML Kit Face Detection, video_player
@@ -47,7 +47,8 @@ Flutter Android 앱 + FastAPI AI 서버로 구성한 풀스택 버전이며,
 ## 구성
 ```
 app/      Flutter Android 앱
-server/   FastAPI 서버 (app/pipeline.py: 처리 파이프라인, app/face_synth.py: 얼굴 풀 선택·대체, face_pool/: 가상 얼굴)
+deploy/   AWS 시연 배포 스크립트 (deploy/README.md)
+server/   FastAPI 서버 (PB_STORAGE=local|s3) (app/pipeline.py: 처리 파이프라인, app/face_synth.py: 얼굴 풀 선택·대체, face_pool/: 가상 얼굴)
 ```
 - 앱 ↔ 서버 API: [app/API_CONTRACT.md](app/API_CONTRACT.md)
 - 서버 실행·파이프라인: [server/README.md](server/README.md)

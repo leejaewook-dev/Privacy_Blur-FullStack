@@ -39,6 +39,7 @@ from .config import (
     WORK_DIR,
 )
 from .face_models import get_models
+from .storage import get_storage
 from .face_synth import InSwapper, arcface_embed, draw_ai_label, frontal_enough, get_pool, make_swapper
 
 log = logging.getLogger("pipeline")
@@ -152,7 +153,7 @@ class IouTracker:
 def analyze(job_id: str) -> None:
     job = db.get_job(job_id)
     opts = job["options"]
-    src = UPLOAD_DIR / job["video_key"]
+    src = get_storage().local_upload_path(job["video_key"])
     work = WORK_DIR / job_id
     work.mkdir(parents=True, exist_ok=True)
     models = get_models()
@@ -381,7 +382,7 @@ def _merge(segs: list[list[int]]) -> list[list[int]]:
 def compose(job_id: str) -> None:
     job = db.get_job(job_id)
     opts = job["options"]
-    src = UPLOAD_DIR / job["video_key"]
+    src = get_storage().local_upload_path(job["video_key"])
     work = WORK_DIR / job_id
     info = json.loads((work / "tracks.json").read_text())
     fps = info["fps"]
@@ -498,6 +499,7 @@ def compose(job_id: str) -> None:
         # 가상 얼굴로 바꾼 뒤에도 원래 사람으로 인식된 비율(기획서 목표: 1% 미만)
         "reid_rate": round(reid_hits / reid_checks, 4) if reid_checks else None,
     }
+    get_storage().save_result(out, out.name)
     db.update_job(job_id, report=report, result_key=out.name, result_version=int(time.time()),
                   stage="compose", progress=1.0, status="done")
 

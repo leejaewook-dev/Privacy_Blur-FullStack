@@ -1,6 +1,7 @@
 """PrivacyBlur API 서버 (앱 계약: app/API_CONTRACT.md)."""
 import logging
 import re
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -14,6 +15,7 @@ from pydantic import BaseModel, Field
 from . import db, pipeline
 from .config import MAX_UPLOAD_BYTES, RESULT_DIR, UPLOAD_DIR, WORK_DIR
 from .face_models import get_models
+from .storage import get_storage
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("api")
@@ -33,9 +35,28 @@ def _startup() -> None:
             db.update_job(j["id"], status="failed", error_message="서버가 재시작되어 처리가 중단됐어요.")
 
 
+_last_activity = time.time()
+
+
+@app.middleware("http")
+async def _track_activity(request: Request, call_next):
+    """마지막 요청 시각 기록(EC2 자동 꺼짐 판단용, /api/activity 자신은 제외)."""
+    global _last_activity
+    if request.url.path != "/api/activity":
+        _last_activity = time.time()
+    return await call_next(request)
+
+
 @app.get("/api/health")
 def health() -> dict:
-    return {"ok": True}
+    return {"ok": True, "storage": get_storage().name}
+
+
+@app.get("/api/activity")
+def activity() -> dict:
+    """deploy/idle_shutdown.sh가 5분마다 확인: 처리 중인 작업이 없고 오래 요청이 없으면 서버를 끈다."""
+    processing = sum(1 for j in db.list_jobs() if j.get("status") == "processing")
+    return {"idle_seconds": int(time.time() - _last_activity), "processing": processing}
 
 
 # ---------------- 등록자 ----------------
@@ -104,12 +125,15 @@ def presign(req: PresignReq, request: Request) -> dict:
     if not re.fullmatch(r"\.[a-z0-9]{1,5}", ext):
         ext = ".mp4"
     key = f"{uuid.uuid4().hex}{ext}"
-    # S3로 바꿀 때는 이 URL만 boto3 generate_presigned_url(PUT)로 교체하면 된다.
-    return {"key": key, "upload_url": str(request.base_url) + f"api/uploads/local/{key}"}
+    # local: 이 서버로 PUT / s3: S3 presigned URL로 앱이 직접 PUT(PB_STORAGE)
+    url = get_storage().presign_upload(key, req.content_type or "video/mp4", request)
+    return {"key": key, "upload_url": url, "storage": get_storage().name}
 
 
 @app.put("/api/uploads/local/{key}")
 async def upload_local(key: str, request: Request) -> dict:
+    if get_storage().name != "local":
+        raise HTTPException(404, "S3 저장소를 쓰는 중이에요.")
     if not re.fullmatch(r"[0-9a-f]{32}\.[a-z0-9]{1,5}", key):
         raise HTTPException(400, "잘못된 키")
     dst = UPLOAD_DIR / key
@@ -158,12 +182,12 @@ class CreateJobReq(BaseModel):
 
 
 def _public(job: dict, request: Request) -> dict:
-    base = str(request.base_url)
+    st = get_storage()
     out = {k: v for k, v in job.items() if k not in ("video_key", "result_key")}
-    out["original_url"] = base + f"files/uploads/{job['video_key']}"
+    out["original_url"] = st.upload_url(job["video_key"], request)
     if job.get("result_key"):
-        # 재합성하면 버전이 바뀌어 앱이 새 영상을 받는다.
-        out["result_url"] = base + f"files/results/{job['result_key']}?v={job.get('result_version', 0)}"
+        # 재합성하면 버전(로컬) 또는 새 서명(S3)으로 앱이 새 영상을 받는다.
+        out["result_url"] = st.result_url(job["result_key"], job.get("result_version", 0), request)
     return out
 
 
@@ -174,7 +198,7 @@ def list_jobs(request: Request) -> dict:
 
 @app.post("/api/jobs")
 def create_job(req: CreateJobReq, request: Request) -> dict:
-    if not (UPLOAD_DIR / Path(req.video_key).name).exists():
+    if not get_storage().exists_upload(Path(req.video_key).name):
         raise HTTPException(400, "업로드된 영상을 찾을 수 없어요.")
     skipped = ["text"]  # OCR+LLM 단계는 아직 미구현
     if not req.options.low_light_auto:
@@ -240,9 +264,7 @@ def delete_job(jid: str) -> Response:
     if not job:
         raise HTTPException(404, "작업을 찾을 수 없어요.")
     db.delete_job(jid)
-    (UPLOAD_DIR / job["video_key"]).unlink(missing_ok=True)
-    if job.get("result_key"):
-        (RESULT_DIR / job["result_key"]).unlink(missing_ok=True)
+    get_storage().delete(job["video_key"], job.get("result_key"))
     work = WORK_DIR / jid
     if work.exists():
         for f in work.iterdir():

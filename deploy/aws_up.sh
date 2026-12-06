@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# PrivacyBlur 시연용 AWS 리소스 만들기 — AWS CloudShell(서울 리전)에서 실행.
+#
+#   curl -fsSLO https://raw.githubusercontent.com/leejaewook-dev/Privacy_Blur-FullStack/main/deploy/aws_up.sh
+#   bash aws_up.sh
+#
+# 만드는 것(모두 이름 privacyblur-demo*, 태그 Project=privacyblur-demo):
+#   S3 버킷(비공개·1일 뒤 자동 삭제) / EC2용 IAM 역할(그 버킷만 접근) / 키 페어 / 보안 그룹(22, 8000)
+#   EC2 t3.large Ubuntu 24.04 + 디스크 30GB — 부팅하면 deploy/setup_ec2.sh가 서버를 자동 설치
+# 끝나면 aws_down.sh로 전부 지운다.
+set -euo pipefail
+
+REGION="${AWS_REGION:-ap-northeast-2}"
+NAME="privacyblur-demo"
+INSTANCE_TYPE="${INSTANCE_TYPE:-t3.large}"
+REPO="${REPO:-https://github.com/leejaewook-dev/Privacy_Blur-FullStack.git}"
+BRANCH="${BRANCH:-main}"
+SSH_CIDR="${SSH_CIDR:-0.0.0.0/0}"   # 가능하면 내 IP/32로 좁히기: SSH_CIDR=1.2.3.4/32 bash aws_up.sh
+export AWS_DEFAULT_REGION="$REGION"
+
+ACCOUNT="$(aws sts get-caller-identity --query Account --output text)"
+BUCKET="${BUCKET:-${NAME}-${ACCOUNT}}"
+STATE="$HOME/${NAME}.env"
+TAGS="Key=Project,Value=${NAME}"
+RAW="${REPO%.git}"; RAW="${RAW/github.com/raw.githubusercontent.com}/${BRANCH}"
+
+echo "== 계정 ${ACCOUNT} / 리전 ${REGION} / 버킷 ${BUCKET} / ${INSTANCE_TYPE}"
+
+# ---------- 1. S3 버킷 ----------
+if aws s3api head-bucket --bucket "$BUCKET" 2>/dev/null; then
+  echo "S3 버킷 있음: $BUCKET"
+else
+  aws s3api create-bucket --bucket "$BUCKET" \
+    --create-bucket-configuration "LocationConstraint=${REGION}" >/dev/null
+  echo "S3 버킷 만듦: $BUCKET"
+fi
+aws s3api put-public-access-block --bucket "$BUCKET" --public-access-block-configuration \
+  BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+aws s3api put-bucket-tagging --bucket "$BUCKET" --tagging "TagSet=[{${TAGS}}]"
+# 원본·결과 영상은 1일 뒤 자동 삭제(개인정보 최소 보관)
+aws s3api put-bucket-lifecycle-configuration --bucket "$BUCKET" --lifecycle-configuration '{
+  "Rules": [
+    {"ID": "expire-uploads", "Status": "Enabled", "Filter": {"Prefix": "uploads/"}, "Expiration": {"Days": 1}},
+    {"ID": "expire-results", "Status": "Enabled", "Filter": {"Prefix": "results/"}, "Expiration": {"Days": 1}}
+  ]}'
+
+# ---------- 2. IAM 역할(EC2 → 이 버킷만) ----------
+ROLE="${NAME}-ec2-role"
+if ! aws iam get-role --role-name "$ROLE" >/dev/null 2>&1; then
+  aws iam create-role --role-name "$ROLE" --tags "$TAGS" --assume-role-policy-document '{
+    "Version": "2012-10-17",
+    "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]
+  }' >/dev/null
+  echo "IAM 역할 만듦: $ROLE"
+fi
+aws iam put-role-policy --role-name "$ROLE" --policy-name "${NAME}-s3" --policy-document "{
+  \"Version\": \"2012-10-17\",
+  \"Statement\": [
+    {\"Effect\": \"Allow\", \"Action\": [\"s3:GetObject\", \"s3:PutObject\", \"s3:DeleteObject\"],
+     \"Resource\": \"arn:aws:s3:::${BUCKET}/*\"},
+    {\"Effect\": \"Allow\", \"Action\": [\"s3:ListBucket\"], \"Resource\": \"arn:aws:s3:::${BUCKET}\"}
+  ]}"
+PROFILE="${NAME}-profile"
+if ! aws iam get-instance-profile --instance-profile-name "$PROFILE" >/dev/null 2>&1; then
+  aws iam create-instance-profile --instance-profile-name "$PROFILE" >/dev/null
+  aws iam add-role-to-instance-profile --instance-profile-name "$PROFILE" --role-name "$ROLE"
+  echo "인스턴스 프로파일 만듦(전파 대기 15초)"; sleep 15
+fi
+
+# ---------- 3. 키 페어 ----------
+KEY="${NAME}-key"
+PEM="$HOME/${KEY}.pem"
+if ! aws ec2 describe-key-pairs --key-names "$KEY" >/dev/null 2>&1; then
+  aws ec2 create-key-pair --key-name "$KEY" --tag-specifications "ResourceType=key-pair,Tags=[{${TAGS}}]" \
+    --query KeyMaterial --output text > "$PEM"
+  chmod 400 "$PEM"
+  echo "키 페어 만듦: $PEM (CloudShell 메뉴 Actions → Download file 로 PC에 받기)"
+fi
+
+# ---------- 4. 보안 그룹 ----------
+VPC="$(aws ec2 describe-vpcs --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId' --output text)"
+SG="$(aws ec2 describe-security-groups --filters "Name=group-name,Values=${NAME}-sg" "Name=vpc-id,Values=${VPC}" \
+      --query 'SecurityGroups[0].GroupId' --output text)"
+if [ "$SG" = "None" ]; then
+  SG="$(aws ec2 create-security-group --group-name "${NAME}-sg" --description "PrivacyBlur demo" \
+        --vpc-id "$VPC" --tag-specifications "ResourceType=security-group,Tags=[{${TAGS}}]" \
+        --query GroupId --output text)"
+  aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port 22 --cidr "$SSH_CIDR" >/dev/null
+  aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port 8000 --cidr 0.0.0.0/0 >/dev/null
+  echo "보안 그룹 만듦: $SG (22 ← ${SSH_CIDR}, 8000 ← 전체)"
+fi
+
+# ---------- 5. EC2 ----------
+AMI="$(aws ssm get-parameter \
+  --name /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id \
+  --query Parameter.Value --output text)"
+USERDATA="$(mktemp)"
+cat > "$USERDATA" <<EOF
+#!/bin/bash
+export PB_S3_BUCKET="${BUCKET}" AWS_REGION="${REGION}" REPO="${REPO}" BRANCH="${BRANCH}"
+curl -fsSL "${RAW}/deploy/setup_ec2.sh" -o /root/setup_ec2.sh
+bash /root/setup_ec2.sh > /var/log/privacyblur-setup.log 2>&1
+EOF
+IID="$(aws ec2 run-instances --image-id "$AMI" --instance-type "$INSTANCE_TYPE" \
+  --key-name "$KEY" --security-group-ids "$SG" \
+  --iam-instance-profile "Name=${PROFILE}" \
+  --instance-initiated-shutdown-behavior stop \
+  --metadata-options HttpTokens=required \
+  --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=30,VolumeType=gp3,DeleteOnTermination=true}' \
+  --user-data "file://${USERDATA}" \
+  --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=${NAME}},{${TAGS}}]" \
+                       "ResourceType=volume,Tags=[{${TAGS}}]" \
+  --query 'Instances[0].InstanceId' --output text)"
+rm -f "$USERDATA"
+echo "EC2 시작: $IID — 실행 대기..."
+aws ec2 wait instance-running --instance-ids "$IID"
+IP="$(aws ec2 describe-instances --instance-ids "$IID" --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)"
+
+cat > "$STATE" <<EOF
+REGION=${REGION}
+BUCKET=${BUCKET}
+INSTANCE_ID=${IID}
+PUBLIC_IP=${IP}
+SG=${SG}
+KEY=${KEY}
+ROLE=${ROLE}
+PROFILE=${PROFILE}
+EOF
+
+cat <<EOF
+
+== 완료 ==
+EC2      : ${IID}  (${INSTANCE_TYPE})
+공인 IP  : ${IP}
+S3 버킷  : ${BUCKET}
+앱 서버 주소(홈 화면 → 서버 주소): http://${IP}:8000/api
+
+서버 자동 설치에 15~20분 걸린다(모델 약 770MB). 진행 확인:
+  ssh -i ${PEM} ubuntu@${IP} 'tail -f /var/log/privacyblur-setup.log'
+준비되면:
+  curl http://${IP}:8000/api/health     → {"ok":true,"storage":"s3"}
+
+다 쓰고 나면: bash aws_down.sh   (상태 파일: ${STATE})
+EOF

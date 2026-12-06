@@ -26,6 +26,11 @@ ARC_MAX_SIM = float(os.getenv("PB_ARC_MAX_SIM", "0.3"))  # 가상 얼굴이 원�
 
 MAX_UPLOAD_BYTES = int(os.getenv("PB_MAX_UPLOAD_MB", "500")) * 1024 * 1024
 
+# ---- 저장소: local(기본) / s3 ----
+STORAGE_BACKEND = os.getenv("PB_STORAGE", "local").lower()
+S3_BUCKET = os.getenv("PB_S3_BUCKET", "")
+AWS_REGION = os.getenv("AWS_REGION", os.getenv("AWS_DEFAULT_REGION", "ap-northeast-2"))
+
 # ---- 파이프라인 파라미터 (기획서 값 기준, SFace 코사인 스케일에 맞춤) ----
 TAU = float(os.getenv("PB_TAU", "0.40"))          # 원본 프레임 임베딩 기준
 TAU_ENH = float(os.getenv("PB_TAU_ENH", "0.43"))  # 보정 프레임 임베딩은 더 엄격

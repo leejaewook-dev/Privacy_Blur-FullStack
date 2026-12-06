@@ -13,6 +13,9 @@ python -m venv .venv
 ```
 API 문서: http://localhost:8000/docs
 
+저장소: 기본은 로컬 폴더, `PB_STORAGE=s3 PB_S3_BUCKET=<버킷>`이면 S3(presigned URL). AWS 배포는 `../deploy/README.md`.
+테스트(S3는 moto로 흉내): `.venv\Scripts\python -m pip install -r requirements-dev.txt` 후 `.venv\Scripts\python -m pytest tests -q`
+
 ## 폰(USB) 연결
 ```
 adb reverse tcp:8000 tcp:8000

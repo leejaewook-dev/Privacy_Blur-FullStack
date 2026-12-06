@@ -1,0 +1,4 @@
+# 테스트: python -m pytest tests -q
+pytest>=8,<9
+moto[s3]>=5
+requests>=2.31
