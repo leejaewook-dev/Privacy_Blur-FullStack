@@ -47,39 +47,48 @@ class _Body extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(job.fileName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: Colors.grey.shade600, fontSize: 13)),
-              const SizedBox(height: 6),
-              Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                Text('${(job.progress * 100).round()}',
-                    style: const TextStyle(fontSize: 44, fontWeight: FontWeight.w800, height: 1)),
-                const Padding(
-                  padding: EdgeInsets.only(bottom: 6, left: 2),
-                  child: Text('%', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-                ),
-                const Spacer(),
-                if (!failed && !job.isDone)
-                  Text(job.stage.label,
-                      style: const TextStyle(color: AppColors.primary, fontWeight: FontWeight.w600)),
-              ]),
-              const SizedBox(height: 14),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: LinearProgressIndicator(
-                  value: job.progress,
-                  minHeight: 10,
-                  color: failed ? AppColors.warn : AppColors.primary,
-                  backgroundColor: AppColors.primary.withValues(alpha: 0.1),
+        Container(
+          padding: const EdgeInsets.fromLTRB(20, 28, 20, 24),
+          decoration: BoxDecoration(
+            gradient: AppColors.hero,
+            borderRadius: BorderRadius.circular(28),
+            boxShadow: [
+              BoxShadow(color: AppColors.primary.withValues(alpha: 0.25), blurRadius: 24, offset: const Offset(0, 10)),
+            ],
+          ),
+          child: Column(children: [
+            TweenAnimationBuilder<double>(
+              tween: Tween(end: job.progress),
+              duration: const Duration(milliseconds: 700),
+              curve: Curves.easeOutCubic,
+              builder: (_, v, _) => SizedBox.square(
+                dimension: 180,
+                child: CustomPaint(
+                  painter: _RingPainter(v, failed),
+                  child: Center(
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      Text.rich(TextSpan(children: [
+                        TextSpan(
+                            text: '${(v * 100).round()}',
+                            style: const TextStyle(fontSize: 48, fontWeight: FontWeight.w800, height: 1)),
+                        const TextSpan(text: '%', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+                      ]), style: const TextStyle(color: Colors.white)),
+                      const SizedBox(height: 6),
+                      Text(
+                        failed ? '처리 실패' : job.isDone ? '완료' : job.stage.label,
+                        style: TextStyle(color: Colors.white.withValues(alpha: 0.8), fontSize: 13, fontWeight: FontWeight.w600),
+                      ),
+                    ]),
+                  ),
                 ),
               ),
-            ]),
-          ),
+            ),
+            const SizedBox(height: 16),
+            Text(job.fileName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: Colors.white.withValues(alpha: 0.7), fontSize: 13)),
+          ]),
         ),
         const SizedBox(height: 12),
         Card(
@@ -151,4 +160,40 @@ class _StageRow extends StatelessWidget {
           : null,
     );
   }
+}
+
+/// 그라데이션 진행 링.
+class _RingPainter extends CustomPainter {
+  _RingPainter(this.v, this.failed);
+  final double v;
+  final bool failed;
+
+  @override
+  void paint(Canvas canvas, Size s) {
+    const stroke = 12.0;
+    final rect = Rect.fromLTWH(stroke / 2, stroke / 2, s.width - stroke, s.height - stroke);
+    canvas.drawArc(rect, 0, 6.2832, false,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = stroke
+          ..color = Colors.white.withValues(alpha: 0.12));
+    if (v <= 0) return;
+    final sweep = 6.2832 * v.clamp(0.0, 1.0);
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = stroke
+      ..strokeCap = StrokeCap.round
+      ..shader = (failed
+              ? const SweepGradient(colors: [AppColors.warn, AppColors.warn])
+              : const SweepGradient(
+                  startAngle: -1.5708,
+                  endAngle: 4.7124,
+                  colors: [Color(0xFF67E8F9), Colors.white, Color(0xFFC4B5FD)],
+                ))
+          .createShader(rect);
+    canvas.drawArc(rect, -1.5708, sweep, false, paint);
+  }
+
+  @override
+  bool shouldRepaint(_RingPainter old) => old.v != v || old.failed != failed;
 }

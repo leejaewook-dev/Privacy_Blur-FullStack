@@ -33,7 +33,7 @@ class SectionTitle extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(4, 20, 4, 10),
         child: Row(children: [
           Expanded(
-            child: Text(text, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+            child: Text(text, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, letterSpacing: -0.2)),
           ),
           ?trailing,
         ]),
@@ -108,10 +108,11 @@ class InfoBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = color ?? AppColors.primary;
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: c.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(12),
+        color: c.withValues(alpha: 0.07),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: c.withValues(alpha: 0.14)),
       ),
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Icon(icon, size: 18, color: c),

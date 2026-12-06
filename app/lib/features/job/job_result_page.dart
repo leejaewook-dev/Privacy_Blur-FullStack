@@ -234,11 +234,11 @@ class _ResultBodyState extends State<_ResultBody> {
           ),
           const SizedBox(width: 10),
           Expanded(
-            child: FilledButton.icon(
-              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+            child: GradientButton(
+              height: 50,
               onPressed: _busy ? null : _share,
               icon: const Icon(Icons.ios_share),
-              label: const Text('공유'),
+              child: const Text('공유'),
             ),
           ),
         ]),

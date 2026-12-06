@@ -205,7 +205,7 @@ class _EditorState extends ConsumerState<_Editor> {
       SafeArea(
         top: false,
         minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-        child: FilledButton(
+        child: GradientButton(
           onPressed: _saving ? null : _save,
           child: _saving
               ? const SizedBox(

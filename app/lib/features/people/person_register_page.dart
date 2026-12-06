@@ -275,7 +275,7 @@ class _PersonRegisterPageState extends ConsumerState<PersonRegisterPage> {
 
   Widget _bottom() => SafeArea(
         minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-        child: FilledButton(
+        child: GradientButton(
           onPressed: _canSave ? _save : null,
           child: _saving
               ? const SizedBox(

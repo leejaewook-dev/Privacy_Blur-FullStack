@@ -175,14 +175,14 @@ class _NewJobPageState extends ConsumerState<NewJobPage> {
       ),
       bottomNavigationBar: SafeArea(
         minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-        child: FilledButton.icon(
+        child: GradientButton(
           onPressed: _videoPath == null || _starting ? null : _start,
           icon: _starting
               ? const SizedBox(
                   width: 20, height: 20,
                   child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white))
               : const Icon(Icons.play_arrow_rounded),
-          label: Text(_videoPath == null ? '영상을 먼저 골라 주세요' : '처리 시작'),
+          child: Text(_videoPath == null ? '영상을 먼저 골라 주세요' : '처리 시작'),
         ),
       ),
     );

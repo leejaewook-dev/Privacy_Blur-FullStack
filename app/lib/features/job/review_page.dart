@@ -77,7 +77,7 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
       ),
       bottomNavigationBar: SafeArea(
         minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-        child: FilledButton(
+        child: GradientButton(
           onPressed: _saving || job.value == null || job.value!.reviewItems.isEmpty
               ? null
               : () => _submit(job.value!),

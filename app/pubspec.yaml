@@ -49,6 +49,7 @@ dependencies:
   camera: 0.11.3
   google_mlkit_face_detection: ^0.14.0
   image: ^4.13.1
+  flutter_animate: 4.5.2
 
 dev_dependencies:
   flutter_test:
@@ -60,6 +61,8 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
+  flutter_native_splash: 2.4.7
+  flutter_launcher_icons: ^0.14.4
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
@@ -71,6 +74,21 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+  assets:
+    - assets/brand/logo_mark.png
+  fonts:
+    - family: Pretendard
+      fonts:
+        - asset: assets/fonts/Pretendard-Regular.otf
+          weight: 400
+        - asset: assets/fonts/Pretendard-Medium.otf
+          weight: 500
+        - asset: assets/fonts/Pretendard-SemiBold.otf
+          weight: 600
+        - asset: assets/fonts/Pretendard-Bold.otf
+          weight: 700
+        - asset: assets/fonts/Pretendard-ExtraBold.otf
+          weight: 800
 
   # To add assets to your application, add an assets section, like this:
   # assets:
@@ -102,3 +120,22 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+
+# 앱 실행 직후 네이티브 스플래시(Flutter가 뜨기 전): dart run flutter_native_splash:create
+flutter_native_splash:
+  color: "#0E1225"
+  image: assets/brand/splash.png
+  android_12:
+    color: "#0E1225"
+    image: assets/brand/splash_android12.png
+  ios: false
+  web: false
+
+# 앱 아이콘: dart run flutter_launcher_icons
+flutter_launcher_icons:
+  android: true
+  ios: false
+  image_path: assets/brand/icon.png
+  adaptive_icon_background: assets/brand/icon_background.png
+  adaptive_icon_foreground: assets/brand/icon_foreground.png
+  min_sdk_android: 24
