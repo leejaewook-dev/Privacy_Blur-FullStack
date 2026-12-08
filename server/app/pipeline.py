@@ -498,6 +498,7 @@ def compose(job_id: str) -> None:
         "synthetic_faces": bool(swappers),
         # 가상 얼굴로 바꾼 뒤에도 원래 사람으로 인식된 비율(기획서 목표: 1% 미만)
         "reid_rate": round(reid_hits / reid_checks, 4) if reid_checks else None,
+        "reid_checks": reid_checks,
     }
     get_storage().save_result(out, out.name)
     db.update_job(job_id, report=report, result_key=out.name, result_version=int(time.time()),

@@ -57,7 +57,11 @@ class ApiPrivacyRepository implements PrivacyRepository {
     // 서버는 사진을 저장하지 않으므로 썸네일용 로컬 경로를 붙여 둔다.
     final person = Person.fromJson(_map(res.data));
     return Person(
-        id: person.id, name: person.name, photoPaths: photoPaths, createdAt: person.createdAt);
+        id: person.id,
+        name: person.name,
+        photoPaths: photoPaths,
+        createdAt: person.createdAt,
+        photoCount: person.photoCount);
   }
 
   @override

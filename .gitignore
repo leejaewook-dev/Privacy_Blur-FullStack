@@ -21,3 +21,4 @@ Thumbs.db
 .vscode/
 server/face_pool/unlabeled/
 server/face_pool/review/
+submission/

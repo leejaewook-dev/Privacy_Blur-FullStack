@@ -59,59 +59,91 @@ class _PersonCard extends ConsumerWidget {
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(14),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            PersonAvatar(person),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(person.name,
-                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-                Text('사진 ${person.photoPaths.length}장 · ${formatDate(person.createdAt)} 등록',
-                    style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
-              ]),
-            ),
-            IconButton(
-              icon: const Icon(Icons.delete_outline),
-              onPressed: () async {
-                final ok = await showDialog<bool>(
-                  context: context,
-                  builder: (c) => AlertDialog(
-                    title: Text('${person.name}님을 삭제할까요?'),
-                    content: const Text('삭제하면 이후 영상에서 이 사람도 가려져요.'),
-                    actions: [
-                      TextButton(
-                          onPressed: () => Navigator.pop(c, false), child: const Text('취소')),
-                      TextButton(
-                        onPressed: () => Navigator.pop(c, true),
-                        child: const Text('삭제', style: TextStyle(color: AppColors.warn)),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                PersonAvatar(person),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        person.name,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      Text(
+                        '얼굴 ${person.photoCount}장 등록 · ${formatDate(person.createdAt)}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Colors.grey.shade600,
+                        ),
                       ),
                     ],
                   ),
-                );
-                if (ok == true) await ref.read(peopleProvider.notifier).remove(person.id);
-              },
+                ),
+                IconButton(
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: () async {
+                    final ok = await showDialog<bool>(
+                      context: context,
+                      builder: (c) => AlertDialog(
+                        title: Text('${person.name}님을 삭제할까요?'),
+                        content: const Text('삭제하면 이후 영상에서 이 사람도 가려져요.'),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(c, false),
+                            child: const Text('취소'),
+                          ),
+                          TextButton(
+                            onPressed: () => Navigator.pop(c, true),
+                            child: const Text(
+                              '삭제',
+                              style: TextStyle(color: AppColors.warn),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (ok == true) {
+                      await ref.read(peopleProvider.notifier).remove(person.id);
+                    }
+                  },
+                ),
+              ],
             ),
-          ]),
-          const SizedBox(height: 10),
-          SizedBox(
-            height: 64,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: person.photoPaths.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 8),
-              itemBuilder: (_, i) {
-                final f = File(person.photoPaths[i]);
-                return ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: f.existsSync()
-                      ? Image.file(f, width: 64, height: 64, fit: BoxFit.cover)
-                      : Container(width: 64, color: Colors.grey.shade200),
-                );
-              },
-            ),
-          ),
-        ]),
+            if (person.photoPaths.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              SizedBox(
+                height: 64,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: person.photoPaths.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 8),
+                  itemBuilder: (_, i) {
+                    final f = File(person.photoPaths[i]);
+                    return ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: f.existsSync()
+                          ? Image.file(
+                              f,
+                              width: 64,
+                              height: 64,
+                              fit: BoxFit.cover,
+                            )
+                          : Container(width: 64, color: Colors.grey.shade200),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
