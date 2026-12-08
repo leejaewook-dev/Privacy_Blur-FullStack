@@ -22,3 +22,6 @@ Thumbs.db
 server/face_pool/unlabeled/
 server/face_pool/review/
 submission/
+
+# 실제 얼굴이 담긴 보고서 그림(로컬 보고서용, 공개 레포 제외)
+docs/figures/fig_lowlight.jpg

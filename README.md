@@ -13,11 +13,12 @@ Flutter Android 앱 + FastAPI AI 서버로 구성한 풀스택 버전이며,
 ```
 [앱] 얼굴 스캔(Face ID처럼 고개 돌리며 9각도 자동 촬영) 또는 사진 3~5장
                     ─▶ [서버] SFace 임베딩 저장(사진은 저장 안 함)
-[앱] 영상 업로드      ─▶ [서버] 저조도 판단·보정 → 얼굴 탐지(YuNet) → 추적(IoU)
+[앱] 영상 업로드      ─▶ [서버] 저조도 판단·보정(선행 연구 코드) → 얼굴 탐지(YuNet) → 추적(IoU)
                               → 등록자 판별(코사인 유사도, multi-centroid)
                               → 성별·나이 추정(genderage) → 얼굴 풀(StyleGAN2로 미리 생성·라벨링)에서
                                 같은 성별이고 외모(인종·인상)는 비슷하지만 다른 사람인 가상 얼굴 선택(사람마다 고정)
                               → inswapper로 표정·각도·조명은 유지하고 신원만 가상 인물로 교체
+                              → 민감 텍스트 OCR(EasyOCR) + 규칙 판정 → 글자 영역 블러
                               → 재식별 검사 · "AI-generated face" 표시 · H.264 인코딩
 [앱] 결과 비교 · 확인 필요 결정 · 직접 가리기 ─▶ [서버] 재합성
 ```
@@ -31,17 +32,17 @@ Flutter Android 앱 + FastAPI AI 서버로 구성한 풀스택 버전이며,
 | **가상 얼굴 대체** (StyleGAN2 얼굴 풀 90장 · 성별·나이·외모 맞춤 · inswapper로 표정 유지 · 사람마다 고정) | 서버 | 완료 |
 | 재식별 검사 (바뀐 얼굴이 원래 사람으로 인식되는 비율) | 서버 | 완료 |
 | 모자이크 / 블러 모드 | 서버 | 완료 |
-| 저조도 자동 보정 (CLAHE + 감마, 원본 fallback) | 서버 | 완료 |
+| 저조도 자동 보정 (선행 연구 코드: 밝기 판단 → 전역 감마 + CLAHE + 적응형 샤픈, 원본 fallback) | 서버 | 완료 |
 | "확인 필요" 판정 · 사용자 결정 반영 재합성 | 앱 + 서버 | 완료 |
 | 화면 터치로 직접 가리기 | 앱 + 서버 | 완료 |
 | 촬영 미리보기 (실시간 얼굴 표시 + 녹화) | 앱 ML Kit | 완료 |
 | 처리 리포트 (가린 수 · 등장 구간 · FPS · 재식별률) | 앱 + 서버 | 완료 |
-| 민감 텍스트 (OCR + LLM) | 서버 | 예정 |
+| 민감 텍스트 블러 (EasyOCR + 연구 정규식 6유형, 애매한 글자는 확인 필요, 선택적으로 Claude 재판단) | 서버 | 완료 |
 | AWS 배포 구성 (EC2 + S3 presigned, IAM 역할, 자동 꺼짐, 생성·삭제 스크립트) | deploy/ | 완료 · S3는 moto 테스트로 검증, 실제 배포는 시연 때 |
 
 ## 기술 스택
 - **앱**: Flutter 3.38 (Android), Riverpod 3, GoRouter, Dio, Google ML Kit Face Detection, video_player
-- **서버**: Python 3.10, FastAPI, OpenCV DNN (YuNet · SFace · genderage), ONNX Runtime (inswapper_128 · ArcFace r50), ffmpeg, SQLite — CPU만으로 동작
+- **서버**: Python 3.10, FastAPI, OpenCV DNN (YuNet · SFace · genderage), ONNX Runtime (inswapper_128 · ArcFace r50), EasyOCR, ffmpeg, SQLite — CPU만으로 동작
 - **가상 얼굴 풀**: StyleGAN2-ADA (FFHQ)로 미리 생성한 90장(라벨링, 동아시아인 외모 24장), 재생성 시에만 PyTorch 필요
 
 ## 구성

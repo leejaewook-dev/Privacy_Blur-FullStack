@@ -200,7 +200,7 @@ def list_jobs(request: Request) -> dict:
 def create_job(req: CreateJobReq, request: Request) -> dict:
     if not get_storage().exists_upload(Path(req.video_key).name):
         raise HTTPException(400, "업로드된 영상을 찾을 수 없어요.")
-    skipped = ["text"]  # OCR+LLM 단계는 아직 미구현
+    skipped = [] if req.options.text_types else ["text"]  # 가릴 글자 유형이 없으면 OCR 단계 생략
     if not req.options.low_light_auto:
         skipped.append("enhance")
     job = {

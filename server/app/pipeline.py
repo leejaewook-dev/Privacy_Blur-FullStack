@@ -6,7 +6,9 @@
   "확인 필요" 결정이나 직접 가리기가 바뀌면 합성 단계만 다시 돌린다.
 - 가상 얼굴 모드: 가릴 사람마다 얼굴 풀(StyleGAN2로 미리 생성·라벨링)에서 성별·나이대가 맞는 얼굴을 골라 랜드마크 정렬로 대체한다
   (face_synth.py). 옆얼굴·작은 얼굴·풀 없음은 블러로 대체.
-- 민감 텍스트(OCR+LLM)는 아직 미구현: 텍스트 단계는 건너뛴다.
+- 저조도: 선행 연구(Privacy_Blur)의 밝기 판단·전역 감마+CLAHE·적응형 샤픈을 그대로 사용(lowlight.py).
+  보정 프레임은 탐지·인식·OCR 입력에만 쓰고, 결과 영상은 원본 프레임에 합성한다.
+- 민감 텍스트: EasyOCR + 연구 정규식(+선택적으로 Claude 재판단)으로 찾아 블러(text_privacy.py).
 """
 from __future__ import annotations
 
@@ -26,7 +28,6 @@ import numpy as np
 from . import db
 from .config import (
     DELTA,
-    LOW_LIGHT_Y,
     MANUAL_MASK_MS,
     REID_INTERVAL,
     RESULT_DIR,
@@ -41,6 +42,8 @@ from .config import (
 from .face_models import get_models
 from .storage import get_storage
 from .face_synth import InSwapper, arcface_embed, draw_ai_label, frontal_enough, get_pool, make_swapper
+from .lowlight import build_det_input, video_brightness_probe
+from . import text_privacy
 
 log = logging.getLogger("pipeline")
 
@@ -49,9 +52,9 @@ STAGES = ["upload", "enhance", "detect", "identify", "text", "compose"]
 SPAN = {
     "upload": (0.0, 0.05),
     "enhance": (0.05, 0.08),
-    "detect": (0.08, 0.70),
-    "identify": (0.70, 0.73),
-    "text": (0.73, 0.75),
+    "detect": (0.08, 0.55),
+    "identify": (0.55, 0.57),
+    "text": (0.57, 0.75),
     "compose": (0.75, 1.0),
 }
 
@@ -62,34 +65,7 @@ def _progress(job_id: str, stage: str, frac: float) -> None:
 
 
 # ---------------- 저조도 ----------------
-
-def probe_brightness(path: Path, samples: int = 30) -> float:
-    cap = cv2.VideoCapture(str(path))
-    n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 1
-    vals = []
-    for i in np.linspace(0, n - 1, min(samples, n)).astype(int):
-        cap.set(cv2.CAP_PROP_POS_FRAMES, int(i))
-        ok, f = cap.read()
-        if not ok:
-            continue
-        h, w = f.shape[:2]
-        roi = f[int(h * 0.1): int(h * 0.9), int(w * 0.1): int(w * 0.9)]
-        y = cv2.cvtColor(roi, cv2.COLOR_BGR2YCrCb)[:, :, 0]
-        vals.append(float(np.median(y)))
-    cap.release()
-    return float(np.median(vals)) if vals else 128.0
-
-
-def enhance(bgr: np.ndarray, target_y: float = 125.0) -> np.ndarray:
-    """CLAHE(휘도) + 자동 감마."""
-    ycc = cv2.cvtColor(bgr, cv2.COLOR_BGR2YCrCb)
-    y = ycc[:, :, 0]
-    y = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(y)
-    mean = max(float(y.mean()), 1.0)
-    gamma = np.clip(np.log(target_y / 255.0) / np.log(mean / 255.0), 0.4, 1.0)
-    lut = np.array([((i / 255.0) ** gamma) * 255 for i in range(256)], np.uint8)
-    ycc[:, :, 0] = cv2.LUT(y, lut)
-    return cv2.cvtColor(ycc, cv2.COLOR_YCrCb2BGR)
+# 밝기 판단·보정 함수는 lowlight.py(선행 연구 코드 이식)에 있다.
 
 
 # ---------------- 추적(IoU) ----------------
@@ -165,13 +141,13 @@ def analyze(job_id: str) -> None:
         refs += [np.asarray(v, np.float32) for v in vecs]
     refs_m = np.stack(refs) if refs else None
 
-    # 밝기 판단
+    # 밝기 판단(연구 코드: 중앙 80% 휘도 중앙값 < 90 이고 75퍼센타일 < 120 이면 어두운 영상)
     _progress(job_id, "enhance", 0)
-    low = False
-    y_med = None
+    probe = {"dark": False, "y_median": None}
     if opts.get("low_light_auto", True):
-        y_med = probe_brightness(src)
-        low = y_med < LOW_LIGHT_Y
+        probe = video_brightness_probe(src)
+    low = bool(probe["dark"])
+    enh_used = {"enh": 0, "sharpen": 0}
     _progress(job_id, "enhance", 1)
 
     cap = cv2.VideoCapture(str(src))
@@ -187,7 +163,9 @@ def analyze(job_id: str) -> None:
         ok, frame = cap.read()
         if not ok:
             break
-        det_img = enhance(frame) if low else frame
+        det_img, used = build_det_input(frame, low)
+        enh_used["enh"] += int(used["enh"])
+        enh_used["sharpen"] += int(used["sharpen"])
         faces = models.detect(det_img)
         used_enh = low
         if low and len(faces) == 0:  # 보정본에서 못 찾으면 원본으로 재시도(fallback)
@@ -275,13 +253,41 @@ def analyze(job_id: str) -> None:
         "fps": fps,
         "frames": idx,
         "low_light": low,
-        "y_median": y_med,
+        "y_median": probe.get("y_median"),
+        "brightness": probe,
+        "enhanced_frames": enh_used,
         "per_frame": per_frame,
         "tracks": decisions,
         "refs": [r.round(5).tolist() for r in refs],
         "analyze_sec": time.time() - t0,
     }))
     db.update_job(job_id, review_items=review_items)
+
+
+# ---------------- 민감 텍스트 ----------------
+
+def scan_texts(job_id: str) -> None:
+    """OCR로 민감 텍스트를 찾아 work/<job_id>/texts.json에 저장하고, 애매한 글자는 확인 항목으로 올린다."""
+    job = db.get_job(job_id)
+    types = job["options"].get("text_types") or []
+    if not types:
+        _progress(job_id, "text", 1)
+        return
+    work = WORK_DIR / job_id
+    info = json.loads((work / "tracks.json").read_text())
+    t0 = time.time()
+    _progress(job_id, "text", 0)
+    items = text_privacy.scan_video(
+        get_storage().local_upload_path(job["video_key"]), bool(info["low_light"]), types,
+        progress=lambda f: _progress(job_id, "text", f))
+    (work / "texts.json").write_text(json.dumps({
+        "every": text_privacy.OCR_EVERY,
+        "items": items,
+        "scan_sec": round(time.time() - t0, 2),
+    }, ensure_ascii=False), encoding="utf-8")
+    faces = [r for r in job.get("review_items", []) if r.get("kind") != "text"]
+    db.update_job(job_id, review_items=faces + text_privacy.review_items(items, info["fps"]))
+    _progress(job_id, "text", 1)
 
 
 # ---------------- 2차: 합성 ----------------
@@ -388,12 +394,9 @@ def compose(job_id: str) -> None:
     fps = info["fps"]
     t0 = time.time()
 
-    # 사용자 결정 반영
-    keep_by_review = {
-        r["id"].split("_", 1)[1]
-        for r in job.get("review_items", [])
-        if r.get("decision") == "keep"
-    }
+    # 사용자 결정 반영(얼굴 face_<추적ID>, 글자 text_<번호>)
+    keep_ids = {r["id"] for r in job.get("review_items", []) if r.get("decision") == "keep"}
+    keep_by_review = {i.split("_", 1)[1] for i in keep_ids if i.startswith("face_")}
     masked = {
         tid
         for tid, d in info["tracks"].items()
@@ -404,6 +407,12 @@ def compose(job_id: str) -> None:
     apply = _mosaic if mode == "mosaic" else _blur
     swappers = _prepare_swappers(job_id, info, masked) if mode == "synthetic" else {}
     smooth: dict[str, np.ndarray] = {}   # 추적 ID별 랜드마크 EMA(떨림 줄이기)
+    texts_path = work / "texts.json"
+    text_info = json.loads(texts_path.read_text(encoding="utf-8")) if texts_path.exists() and opts.get("text_types") else None
+    text_by_frame, text_counts, text_spans = ({}, {}, [])
+    if text_info:
+        text_by_frame, text_counts, text_spans = text_privacy.plan_masks(
+            text_info["items"], keep_ids, info["frames"] or 1, text_info.get("every", text_privacy.OCR_EVERY))
     reid_checks = reid_hits = 0
     models = get_models()
 
@@ -447,6 +456,8 @@ def compose(job_id: str) -> None:
             x1, y1 = int(max(0, x - px)), int(max(0, y - py))
             x2, y2 = int(min(W, x + w + px)), int(min(H, y + h + py))
             (_blur if sw is not None else apply)(frame, x1, y1, x2, y2)
+        for poly in text_by_frame.get(idx, ()):  # 민감 텍스트 블러
+            text_privacy.blur_polygon(frame, poly)
         now_ms = idx / fps * 1000
         for m in manual:
             if m["time_ms"] <= now_ms <= m["time_ms"] + MANUAL_MASK_MS:
@@ -486,15 +497,20 @@ def compose(job_id: str) -> None:
         if tid in masked and d["frames"] >= 3
     ]
     kept = sum(1 for tid, d in info["tracks"].items() if tid not in masked and d["frames"] >= 3)
-    elapsed = info["analyze_sec"] + (time.time() - t0)
+    elapsed = info["analyze_sec"] + (text_info or {}).get("scan_sec", 0) + (time.time() - t0)
     report = {
         "masked_faces": sum(1 for tid in masked if info["tracks"][tid]["frames"] >= 3),
         "kept_registered": kept,
-        "text_counts": {},
-        "segments": [{"start_ms": s, "end_ms": e, "kind": "face"} for s, e in _merge(segs)],
+        "text_counts": text_counts,
+        "segments": (
+            [{"start_ms": s, "end_ms": e, "kind": "face"} for s, e in _merge(segs)]
+            + [{"start_ms": s, "end_ms": e, "kind": "text"} for s, e in
+               _merge([[int(a / fps * 1000), int(b / fps * 1000)] for a, b in text_spans])]
+        ),
         "processing_sec": round(elapsed, 2),
         "fps": round(info["frames"] / elapsed, 2) if elapsed > 0 else 0,
         "low_light_applied": bool(info["low_light"]),
+        "brightness": info.get("brightness"),
         "synthetic_faces": bool(swappers),
         # 가상 얼굴로 바꾼 뒤에도 원래 사람으로 인식된 비율(기획서 목표: 1% 미만)
         "reid_rate": round(reid_hits / reid_checks, 4) if reid_checks else None,
@@ -511,7 +527,7 @@ def run_job(job_id: str) -> None:
     try:
         db.update_job(job_id, status="processing", stage="upload", progress=0.05)
         analyze(job_id)
-        _progress(job_id, "text", 1)  # OCR+LLM 미구현 → 건너뜀
+        scan_texts(job_id)
         compose(job_id)
     except Exception as e:  # noqa: BLE001
         log.error("job %s 실패\n%s", job_id, traceback.format_exc())

@@ -187,18 +187,10 @@ class _ResultBodyState extends State<_ResultBody> {
                 const SizedBox(height: 10),
               ],
               if (!Env.useMock &&
-                  (job.options.textTypes.isNotEmpty ||
-                      (job.options.faceMode == FaceMode.synthetic &&
-                          !(job.report?.syntheticFaces ?? false)))) ...[
-                InfoBanner(
-                  text: [
-                    if (job.options.textTypes.isNotEmpty)
-                      '글자(개인정보) 가리기는 아직 준비 중이라 이번 결과에는 빠졌어요.',
-                    if (job.options.faceMode == FaceMode.synthetic &&
-                        !(job.report?.syntheticFaces ?? false))
-                      '가상 얼굴을 만들지 못해 블러로 대신 처리했어요.',
-                  ].join('\n'),
-                ),
+                  job.options.faceMode == FaceMode.synthetic &&
+                  (job.report?.maskedFaces ?? 0) > 0 &&
+                  !(job.report?.syntheticFaces ?? false)) ...[
+                const InfoBanner(text: '가상 얼굴을 만들지 못해 블러로 대신 처리했어요.'),
                 const SizedBox(height: 10),
               ],
               SegmentedButton<_View>(

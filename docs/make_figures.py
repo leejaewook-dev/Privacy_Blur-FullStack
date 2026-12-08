@@ -54,14 +54,15 @@ def architecture(out: Path) -> None:
     # 서버
     d.rounded_rectangle((760, 140, 1440, 860), radius=26, fill=NAVY)
     d.text((1100, 185), "AI 서버 (FastAPI) · AWS EC2", font=f(30), fill=(255, 255, 255), anchor="mm")
-    steps = [("REST API", "등록자·업로드·작업·리뷰"), ("저조도 판단·보정", "CLAHE + 자동 감마"),
+    steps = [("REST API", "등록자·업로드·작업·리뷰"), ("저조도 판단·보정", "선행 연구 코드: 감마 + CLAHE + 샤픈"),
              ("얼굴 탐지·추적", "YuNet + IoU 추적"), ("등록자 판별", "SFace multi-centroid"),
-             ("가상 얼굴 선택·교체", "얼굴 풀 + inswapper"), ("합성·검증", "재식별 검사 · H.264")]
+             ("가상 얼굴 선택·교체", "얼굴 풀 + inswapper"), ("민감 텍스트", "EasyOCR + 정규식 → 글자 블러"),
+             ("합성·검증", "재식별 검사 · H.264")]
     for i, (t, s) in enumerate(steps):
-        y = 240 + i * 100
-        d.rounded_rectangle((800, y, 1400, y + 80), radius=16, fill=(32, 38, 80))
-        d.text((830, y + 22), t, font=f(26), fill=(255, 255, 255))
-        d.text((830, y + 54), s, font=f(20, "Medium"), fill=(196, 190, 255))
+        y = 232 + i * 88
+        d.rounded_rectangle((800, y, 1400, y + 76), radius=16, fill=(32, 38, 80))
+        d.text((830, y + 20), t, font=f(26), fill=(255, 255, 255))
+        d.text((830, y + 52), s, font=f(20, "Medium"), fill=(196, 190, 255))
     # 저장소
     box(d, (1560, 180, 1760, 470), "S3", ["영상 원본·결과", "presigned URL", "1일 자동 삭제"])
     box(d, (1610, 560, 1770, 820), "SQLite", ["작업 상태", "등록자 벡터", "(사진 미저장)"])
@@ -82,15 +83,15 @@ def architecture(out: Path) -> None:
 
 
 def pipeline(out: Path) -> None:
-    W, H = 1800, 560
+    W, H = 2000, 560
     im = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(im)
     d.text((60, 40), "AI 처리 과정", font=f(44, "ExtraBold"), fill=INK)
-    steps = [("① 업로드", ["presigned", "PUT"]), ("② 밝기·보정", ["Y 중앙값<90", "CLAHE·감마"]),
+    steps = [("① 업로드", ["presigned", "PUT"]), ("② 밝기·보정", ["연구 코드 이식", "감마·CLAHE·샤픈"]),
              ("③ 탐지·추적", ["YuNet", "IoU 추적"]), ("④ 등록자 판별", ["SFace 코사인", "τ 0.40/0.43"]),
              ("⑤ 성별·나이·외모", ["genderage", "ArcFace r50"]), ("⑥ 얼굴 교체", ["얼굴 풀 90장", "inswapper"]),
-             ("⑦ 검증·인코딩", ["재식별 검사", "H.264+오디오"])]
-    w, gap, y = 210, 37, 170
+             ("⑦ 민감 텍스트", ["EasyOCR", "정규식 → 블러"]), ("⑧ 검증·인코딩", ["재식별 검사", "H.264+오디오"])]
+    w, gap, y = 205, 33, 170
     for i, (t, s) in enumerate(steps):
         x = 60 + i * (w + gap)
         grad = i / (len(steps) - 1)
@@ -101,9 +102,10 @@ def pipeline(out: Path) -> None:
             d.text((x + w / 2, y + 115 + j * 36), line, font=f(21, "Medium"), fill=(232, 230, 255), anchor="mm")
         if i < len(steps) - 1:
             arrow(d, (x + w + 4, y + 110), (x + w + gap - 4, y + 110), color=INK)
-    d.text((60, 440), "애매한 판정(τ-0.06 ~ τ)은 일단 가린 뒤 \"확인 필요\"로 사용자에게 묻고, 결정·직접 가리기를 반영해 ⑥⑦만 다시 합성",
-           font=f(23, "Medium"), fill=SUB)
-    d.text((60, 480), "민감 텍스트(OCR+LLM) 단계는 설계만 완료, 이번 결과물에서는 건너뜀", font=f(23, "Medium"), fill=SUB)
+    d.text((60, 440), "애매한 판정(얼굴 τ-0.06 ~ τ, 넓게 걸리는 글자 규칙)은 일단 가린 뒤 \"확인 필요\"로 묻고, 결정·직접 가리기를 반영해 "
+           "합성만 다시 실행", font=f(23, "Medium"), fill=SUB)
+    d.text((60, 480), "어두운 영상(중앙 휘도 중앙값 < 90, 75% < 120)만 보정본으로 판단하고 결과는 원본 색으로 합성 · "
+           "(선택) 애매한 글자는 Claude로 재판단", font=f(23, "Medium"), fill=SUB)
     im.save(out)
 
 

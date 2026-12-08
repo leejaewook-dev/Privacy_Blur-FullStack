@@ -52,7 +52,8 @@ Report = {
   masked_faces, kept_registered,
   text_counts: { "<text_type>": int },
   segments: [{ start_ms, end_ms, kind: "face"|"text" }],
-  processing_sec, fps, low_light_applied, synthetic_faces
+  processing_sec, fps, low_light_applied, synthetic_faces,
+  reid_rate?, reid_checks?, brightness?   # brightness: 밝기 판단 값(y_median, y_p75 등)
 }
 
 ReviewItem = {

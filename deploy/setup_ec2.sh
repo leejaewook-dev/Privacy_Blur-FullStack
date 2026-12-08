@@ -24,8 +24,12 @@ chown -R pb:pb "$APP_DIR"
 
 sudo -u pb python3 -m venv "$SRV/.venv"
 sudo -u pb "$SRV/.venv/bin/pip" install --upgrade pip
+# EasyOCR용 PyTorch는 CPU 전용 휠로(CUDA 휠보다 훨씬 작다)
+sudo -u pb "$SRV/.venv/bin/pip" install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 sudo -u pb "$SRV/.venv/bin/pip" install -r "$SRV/requirements.txt"
 sudo -u pb bash -c "cd '$SRV' && .venv/bin/python scripts/download_models.py"
+# EasyOCR 한국어·영어 모델을 미리 받아 둔다(첫 작업이 느려지지 않게)
+sudo -u pb bash -c "cd '$SRV' && .venv/bin/python -c \"import easyocr; easyocr.Reader(['ko','en'], gpu=False)\""
 
 # 설정(접근 키 없음 — S3 권한은 인스턴스 IAM 역할로)
 cat > /etc/privacyblur.env <<EOF
