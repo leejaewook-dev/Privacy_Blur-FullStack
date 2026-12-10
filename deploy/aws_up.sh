@@ -6,13 +6,15 @@
 #
 # 만드는 것(모두 이름 privacyblur-demo*, 태그 Project=privacyblur-demo):
 #   S3 버킷(비공개·1일 뒤 자동 삭제) / EC2용 IAM 역할(그 버킷만 접근) / 키 페어 / 보안 그룹(22, 8000)
-#   EC2 t3.large Ubuntu 24.04 + 디스크 30GB — 부팅하면 deploy/setup_ec2.sh가 서버를 자동 설치
+#   EC2 m7i-flex.large(2코어·8GB, 무료 플랜 대상) Ubuntu 24.04 + 디스크 30GB
+#   — 부팅하면 deploy/setup_ec2.sh가 서버를 자동 설치
 # 끝나면 aws_down.sh로 전부 지운다.
 set -euo pipefail
 
 REGION="${AWS_REGION:-ap-northeast-2}"
 NAME="privacyblur-demo"
-INSTANCE_TYPE="${INSTANCE_TYPE:-t3.large}"
+# 2025-07 이후 가입한 무료 플랜 계정은 프리 티어 대상 타입만 실행된다(t3.large는 불가).
+INSTANCE_TYPE="${INSTANCE_TYPE:-m7i-flex.large}"
 REPO="${REPO:-https://github.com/leejaewook-dev/Privacy_Blur-FullStack.git}"
 BRANCH="${BRANCH:-main}"
 SSH_CIDR="${SSH_CIDR:-0.0.0.0/0}"   # 가능하면 내 IP/32로 좁히기: SSH_CIDR=1.2.3.4/32 bash aws_up.sh
@@ -25,6 +27,17 @@ TAGS="Key=Project,Value=${NAME}"
 RAW="${REPO%.git}"; RAW="${RAW/github.com/raw.githubusercontent.com}/${BRANCH}"
 
 echo "== 계정 ${ACCOUNT} / 리전 ${REGION} / 버킷 ${BUCKET} / ${INSTANCE_TYPE}"
+
+# ---------- 0. 무료 플랜에서 쓸 수 있는 타입인지 먼저 확인(아무것도 만들기 전에) ----------
+FREE_TYPES="$(aws ec2 describe-instance-types --filters Name=free-tier-eligible,Values=true \
+  --query 'InstanceTypes[].InstanceType' --output text 2>/dev/null || true)"
+if [ -n "$FREE_TYPES" ] && ! grep -qwF "$INSTANCE_TYPE" <<<"$FREE_TYPES"; then
+  echo "!! ${INSTANCE_TYPE}은(는) 이 계정·리전의 프리 티어 대상이 아니다(무료 플랜이면 실행이 거부됨)."
+  echo "   프리 티어 대상: ${FREE_TYPES}"
+  echo "   다른 타입으로:  INSTANCE_TYPE=<타입> bash aws_up.sh"
+  echo "   유료 플랜이라 그대로 쓰려면: ALLOW_NON_FREE=1 bash aws_up.sh"
+  [ "${ALLOW_NON_FREE:-0}" = "1" ] || exit 1
+fi
 
 # ---------- 1. S3 버킷 ----------
 if aws s3api head-bucket --bucket "$BUCKET" 2>/dev/null; then

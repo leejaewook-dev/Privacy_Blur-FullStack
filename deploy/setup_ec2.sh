@@ -14,6 +14,13 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 apt-get install -y python3-venv python3-pip git curl
 
+# 스왑 4GB: 메모리 4GB 타입(c7i-flex.large 등)으로 바꿔도 모델 로딩 중 메모리 부족으로 죽지 않게
+if [ ! -f /swapfile ]; then
+  fallocate -l 4G /swapfile && chmod 600 /swapfile && mkswap /swapfile
+  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+swapon /swapfile 2>/dev/null || true
+
 id -u pb >/dev/null 2>&1 || useradd -m -s /bin/bash pb
 if [ -d "$APP_DIR/.git" ]; then
   git -C "$APP_DIR" fetch --depth 1 origin "$BRANCH" && git -C "$APP_DIR" reset --hard "origin/$BRANCH"

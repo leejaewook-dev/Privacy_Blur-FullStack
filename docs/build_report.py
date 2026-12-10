@@ -354,7 +354,7 @@ def fill(doc) -> None:
         cell(cells_[-2], item, align=None)
         cell(cells_[-1], detail)
     env_row(1, ["Windows 11 / Android 10+ / Ubuntu 24.04"], ["· 개발: Windows 11, 실행: Android 10 이상(갤럭시 Z 폴드 실기기 테스트)",
-                                                           "· 배포 서버: AWS EC2 t3.large Ubuntu 24.04(서울 리전)"])
+                                                           "· 배포 서버: AWS EC2 m7i-flex.large, Ubuntu 24.04(서울)"])
     env_row(2, ["VS Code, Android Studio, Git/GitHub, Claude Code"], ["· Flutter 빌드·에뮬레이터·실기기 디버깅, 형상관리(GitHub)",
                                                                     "· AWS CloudShell(배포 스크립트 실행)"])
     env_row(3, ["Dart, Python"], ["· Dart: Flutter 3.38(Riverpod 3, GoRouter, Dio, ML Kit, camera, video_player)",
@@ -370,7 +370,7 @@ def fill(doc) -> None:
         if c_._tc not in [x._tc for x in oth]:
             oth.append(c_)
     cell(oth[1], ["클라우드·테스트·평가"], align=None)
-    cell(oth[-1], ["· AWS: EC2 t3.large(시연 기간에만 생성·삭제), S3, IAM 역할",
+    cell(oth[-1], ["· AWS: EC2 m7i-flex.large(시연 때만 생성·삭제), S3, IAM 역할",
                    "· 테스트: pytest + moto(S3 흉내) / 평가: 수동 정답 1,487프레임"])
 
     # ===== 추진 일정 =====

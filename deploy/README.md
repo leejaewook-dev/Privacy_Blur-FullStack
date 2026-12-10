@@ -1,10 +1,11 @@
 # AWS 시연 배포 (EC2 + S3, 시연할 때만 켰다가 삭제)
 
 평소에는 PC 로컬 서버로 개발하고, **시연 영상을 찍을 때만** 개인 AWS 계정에 서버를 만들었다가
-끝나면 전부 삭제한다. t3.large 2~3시간 기준 약 $0.3~0.5(신규 계정 크레딧이면 0원).
+끝나면 전부 삭제한다. m7i-flex.large(2코어·8GB) 2~3시간 기준 약 $0.3~0.5이고,
+신규 계정의 무료 플랜 크레딧에서 빠지므로 실제 결제는 0원.
 
 ```
-[Android 앱] ──HTTP──▶ [EC2 t3.large · FastAPI + AI 파이프라인]
+[Android 앱] ──HTTP──▶ [EC2 m7i-flex.large · FastAPI + AI 파이프라인]
      │                        │  IAM 역할(이 버킷만 접근, 접근 키 없음)
      └──presigned PUT/GET──▶ [S3 버킷 · 비공개 · 1일 뒤 자동 삭제]
 ```
@@ -18,7 +19,8 @@
 | `aws_down.sh` | AWS CloudShell | 위에서 만든 것 전부 삭제 |
 
 ## 시연 당일 순서
-1. **준비(한 번만)**: 개인 AWS 계정 가입, 루트 계정 MFA, Billing → Budgets에서 예산 알림(예: $5).
+1. **준비(한 번만)**: 개인 AWS 계정 가입(플랜 선택에서 **Free plan**), 루트 계정 MFA,
+   Billing → Budgets에서 예산 알림(예: $5).
 2. AWS 콘솔 오른쪽 위 리전을 **서울(ap-northeast-2)** 로 바꾸고 **CloudShell** 열기.
 3. 만들기:
    ```
@@ -41,7 +43,9 @@
 ## 문제 해결
 - 설치 진행 보기: CloudShell에서 `ssh -i ~/privacyblur-demo-key.pem ubuntu@<IP> 'tail -f /var/log/privacyblur-setup.log'`
 - 서버 로그: `sudo journalctl -u privacyblur -f`
-- t3.large가 막혀 있으면(무료 플랜 제한) `INSTANCE_TYPE=t3.medium bash aws_up.sh` 또는 유료 플랜 전환(크레딧 유지).
+- 기본 타입은 무료 플랜에서 쓸 수 있는 `m7i-flex.large`. `aws_up.sh`가 시작 전에 프리 티어 대상인지 확인하고,
+  아니면 아무것도 만들지 않고 쓸 수 있는 타입 목록을 보여 준다.
+  m7i-flex.large가 안 되면 `INSTANCE_TYPE=c7i-flex.large bash aws_up.sh`(4GB라 느릴 수 있어 스왑 4GB를 자동으로 붙임).
 - SSH를 내 IP로만 열기: `SSH_CIDR=<내 IP>/32 bash aws_up.sh`
 
 ## 보안·비용 설계
