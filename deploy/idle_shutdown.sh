@@ -4,6 +4,7 @@
 # 시연이 끝나면 aws_down.sh로 완전히 지우는 게 원칙이고, 이건 깜빡했을 때의 안전장치다.
 set -u
 IDLE_MINUTES="${PB_IDLE_MINUTES:-60}"
+[ "$IDLE_MINUTES" = "0" ] && exit 0   # 0 = 계속 켜 두기(aws_up.sh KEEP_ON=1)
 
 # 부팅 직후(설치 중)는 건너뛴다
 up=$(cut -d. -f1 /proc/uptime)

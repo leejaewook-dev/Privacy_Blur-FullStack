@@ -32,6 +32,7 @@ echo "  보안 그룹: ${SGID}"
 echo "  키 페어  : ${KEY}"
 echo "  IAM      : ${ROLE}, ${PROFILE}"
 echo "  S3 버킷  : ${BUCKET} (안의 영상 포함)"
+echo "  고정 IP  : 태그 Project=${NAME}인 Elastic IP(있으면)"
 if [ "${1:-}" != "-y" ]; then
   read -r -p "정말 모두 삭제할까요? 되돌릴 수 없어요 [y/N] " ans
   [ "$ans" = "y" ] || { echo "취소"; exit 1; }
@@ -41,6 +42,11 @@ if [ -n "$IIDS" ]; then
   aws ec2 terminate-instances --instance-ids $IIDS >/dev/null && echo "EC2 종료 요청: $IIDS"
   aws ec2 wait instance-terminated --instance-ids $IIDS && echo "EC2 종료됨(디스크도 함께 삭제)"
 fi
+# 고정 IP(KEEP_ON=1로 만든 것) 해제 — 연결된 채로 두면 시간당 요금이 계속 나간다
+for A in $(aws ec2 describe-addresses --filters "Name=tag:Project,Values=${NAME}" \
+             --query 'Addresses[].AllocationId' --output text); do
+  aws ec2 release-address --allocation-id "$A" && echo "고정 IP 해제: $A"
+done
 if [ -n "$SGID" ] && [ "$SGID" != "None" ]; then
   aws ec2 delete-security-group --group-id "$SGID" && echo "보안 그룹 삭제"
 fi

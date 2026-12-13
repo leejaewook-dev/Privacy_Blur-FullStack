@@ -40,6 +40,15 @@
    ```
 9. 며칠 뒤 Billing에서 요금이 더 쌓이지 않는지 확인.
 
+## 교수님 체험 기간 동안 계속 켜 두기
+```
+AWS_REGION=ap-southeast-2 KEEP_ON=1 STOP_AT="2026-12-31 23:59 Asia/Seoul" bash aws_up.sh
+```
+- 고정 IP(Elastic IP)를 붙여 서버를 껐다 켜도 주소가 바뀌지 않고, 60분 자동 꺼짐은 끈다.
+- `STOP_AT` 시각에 서버가 스스로 중지된다(디스크·고정 IP 요금은 남으니 그 뒤 `aws_down.sh`로 삭제).
+- m7i-flex.large를 하루 종일 켜 두면 하루 약 $2.5~3(무료 플랜 크레딧에서 차감).
+- 새 가입 방식(프로젝트 계정)은 한 리전만 허용될 수 있다. 우리 계정은 시드니(ap-southeast-2)만 허용됨.
+
 ## 문제 해결
 - 설치 진행 보기: CloudShell에서 `ssh -i ~/privacyblur-demo-key.pem ubuntu@<IP> 'tail -f /var/log/privacyblur-setup.log'`
 - 서버 로그: `sudo journalctl -u privacyblur -f`

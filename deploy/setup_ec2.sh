@@ -87,9 +87,37 @@ OnUnitActiveSec=5min
 WantedBy=timers.target
 EOF
 
+# 정해진 시각에 자동 중지(PB_STOP_AT, 예: "2026-12-31 23:59 Asia/Seoul") — 체험 기간이 끝나면 꺼지게
+if [ -n "${PB_STOP_AT:-}" ]; then
+  cat > /etc/systemd/system/privacyblur-stop.service <<EOF
+[Unit]
+Description=PrivacyBlur scheduled stop
+
+[Service]
+Type=oneshot
+ExecStart=/sbin/shutdown -h now
+EOF
+  cat > /etc/systemd/system/privacyblur-stop.timer <<EOF
+[Unit]
+Description=Stop PrivacyBlur server at ${PB_STOP_AT}
+
+[Timer]
+OnCalendar=${PB_STOP_AT}
+
+[Install]
+WantedBy=timers.target
+EOF
+fi
+
 systemctl daemon-reload
 systemctl enable --now privacyblur.service
-systemctl enable --now privacyblur-idle.timer
+# PB_IDLE_MINUTES=0 이면 계속 켜 두기(자동 꺼짐 없음)
+if [ "$IDLE_MINUTES" != "0" ]; then
+  systemctl enable --now privacyblur-idle.timer
+fi
+if [ -n "${PB_STOP_AT:-}" ]; then
+  systemctl enable --now privacyblur-stop.timer
+fi
 
 for i in $(seq 1 60); do
   curl -fs http://127.0.0.1:8000/api/health && break

@@ -18,6 +18,11 @@ INSTANCE_TYPE="${INSTANCE_TYPE:-m7i-flex.large}"
 REPO="${REPO:-https://github.com/leejaewook-dev/Privacy_Blur-FullStack.git}"
 BRANCH="${BRANCH:-main}"
 SSH_CIDR="${SSH_CIDR:-0.0.0.0/0}"   # 가능하면 내 IP/32로 좁히기: SSH_CIDR=1.2.3.4/32 bash aws_up.sh
+# 계속 켜 두기(교수님 체험 기간 등): KEEP_ON=1 → 고정 IP(Elastic IP) 연결 + 60분 자동 꺼짐 끄기
+#   STOP_AT="2026-12-31 23:59 Asia/Seoul" 을 주면 그 시각에 서버를 자동 중지(삭제는 aws_down.sh)
+KEEP_ON="${KEEP_ON:-0}"
+STOP_AT="${STOP_AT:-}"
+if [ "$KEEP_ON" = "1" ]; then IDLE_MINUTES=0; else IDLE_MINUTES="${PB_IDLE_MINUTES:-60}"; fi
 export AWS_DEFAULT_REGION="$REGION"
 
 ACCOUNT="$(aws sts get-caller-identity --query Account --output text)"
@@ -111,6 +116,7 @@ USERDATA="$(mktemp)"
 cat > "$USERDATA" <<EOF
 #!/bin/bash
 export PB_S3_BUCKET="${BUCKET}" AWS_REGION="${REGION}" REPO="${REPO}" BRANCH="${BRANCH}"
+export PB_IDLE_MINUTES="${IDLE_MINUTES}" PB_STOP_AT="${STOP_AT}"
 curl -fsSL "${RAW}/deploy/setup_ec2.sh" -o /root/setup_ec2.sh
 bash /root/setup_ec2.sh > /var/log/privacyblur-setup.log 2>&1
 EOF
@@ -129,7 +135,23 @@ echo "EC2 시작: $IID — 실행 대기..."
 aws ec2 wait instance-running --instance-ids "$IID"
 IP="$(aws ec2 describe-instances --instance-ids "$IID" --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)"
 
+# ---------- 6. 고정 IP(KEEP_ON=1일 때만) — 서버를 껐다 켜도 앱에 넣은 주소가 그대로 ----------
+EIP_ALLOC=""
+if [ "$KEEP_ON" = "1" ]; then
+  EIP_ALLOC="$(aws ec2 describe-addresses --filters "Name=tag:Project,Values=${NAME}" \
+               --query 'Addresses[0].AllocationId' --output text)"
+  if [ "$EIP_ALLOC" = "None" ] || [ -z "$EIP_ALLOC" ]; then
+    EIP_ALLOC="$(aws ec2 allocate-address --domain vpc \
+                 --tag-specifications "ResourceType=elastic-ip,Tags=[{${TAGS}}]" \
+                 --query AllocationId --output text)"
+  fi
+  aws ec2 associate-address --instance-id "$IID" --allocation-id "$EIP_ALLOC" >/dev/null
+  IP="$(aws ec2 describe-addresses --allocation-ids "$EIP_ALLOC" --query 'Addresses[0].PublicIp' --output text)"
+  echo "고정 IP 연결: $IP"
+fi
+
 cat > "$STATE" <<EOF
+EIP_ALLOC=${EIP_ALLOC}
 REGION=${REGION}
 BUCKET=${BUCKET}
 INSTANCE_ID=${IID}
@@ -144,6 +166,7 @@ cat <<EOF
 
 == 완료 ==
 EC2      : ${IID}  (${INSTANCE_TYPE})
+계속 켜 둠: $([ "$KEEP_ON" = "1" ] && echo "예(고정 IP, 자동 꺼짐 없음${STOP_AT:+, ${STOP_AT}에 자동 중지})" || echo "아니오(60분 무요청 시 자동 중지)")
 공인 IP  : ${IP}
 S3 버킷  : ${BUCKET}
 앱 서버 주소(홈 화면 → 서버 주소): http://${IP}:8000/api
