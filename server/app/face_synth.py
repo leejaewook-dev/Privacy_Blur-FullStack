@@ -1,8 +1,8 @@
 """가상 얼굴 선택(미리 만든 얼굴 풀) + 얼굴 대체 합성.
 
-1) FacePool: StyleGAN2-ADA(FFHQ)로 미리 생성하고 사람이 라벨(성별·나이·사용 여부)을 단
-   face_pool/ 의 얼굴 중에서, 영상 속 사람과 성별·나이대가 맞고 원래 사람·등록자와는
-   닮지 않은 얼굴을 고른다(scripts/build_face_pool.py로 풀 재생성). 서버 실행에 PyTorch 불필요.
+1) FacePool: StyleGAN2-ADA(FFHQ)로 미리 생성하고 사람이 라벨(성별·나이·외모·사용 여부)을 단
+   face_pool/ 의 얼굴 중에서, 원래 사람·등록자와는 닮지 않았으면서 성별 → 외모(동아시아 여부)
+   → 추정 나이 순으로 맞는 얼굴을 고른다(scripts/build_face_pool.py로 풀 재생성). 서버 실행에 PyTorch 불필요.
 2) InSwapper: InsightFace inswapper_128로 원본 얼굴의 표정·각도·조명은 그대로 두고
    신원만 풀 얼굴(가상 인물)로 바꾼다. 신원 벡터는 ArcFace(w600k_r50).
    모델이 없으면 PasteSwapper(풀 얼굴을 2D로 붙이기)로 대체.
@@ -37,9 +37,16 @@ def age_group(age: int | None) -> str | None:
     return "young" if age <= 35 else "middle" if age <= 55 else "senior"
 
 
+# 추정 나이가 없을 때 라벨(나이대)로 대신 쓰는 값
+AGE_OF_GROUP = {"young": 28, "middle": 45, "senior": 65}
+AGE_NEAR, AGE_FAR = 8, 15   # 나이 차이 허용 단계(세)
+AGE_WEIGHT = 0.01           # 같은 단계 안에서 나이 1세 차이 = ArcFace 유사도 0.01
+
+
 class FacePool:
     def __init__(self) -> None:
         self.items: list[dict] = []
+        self.ea_dir: np.ndarray | None = None
         cand_p, label_p = FACE_POOL_DIR / "candidates.json", FACE_POOL_DIR / "labels.json"
         if not cand_p.exists() or not label_p.exists():
             log.warning("얼굴 풀이 없어 가상 얼굴 대신 블러를 씁니다(scripts/build_face_pool.py).")
@@ -56,8 +63,11 @@ class FacePool:
                     "embedding": np.asarray(c["embedding"], np.float32),
                 })
         self._load_arcface()
-        log.info("얼굴 풀 %d개 로드(ArcFace 외모 매칭 %s)", len(self.items),
-                 "사용" if all("arcface" in it for it in self.items) else "없음")
+        self._load_ages()
+        self._build_look()
+        log.info("얼굴 풀 %d개 로드(ArcFace 외모 매칭 %s, 동아시아 외모 판단 %s)", len(self.items),
+                 "사용" if all("arcface" in it for it in self.items) else "없음",
+                 "사용" if self.ea_dir is not None else "없음")
 
     def _load_arcface(self) -> None:
         """풀 얼굴의 ArcFace 벡터(외모 매칭용). face_pool/arcface_r50.json에 캐시."""
@@ -77,6 +87,43 @@ class FacePool:
         if changed:
             cache_p.write_text(json.dumps(cache))
 
+    def _load_ages(self) -> None:
+        """풀 얼굴의 추정 나이. 영상 속 사람과 같은 모델(genderage)로 재야 서로 비교할 수 있다.
+        face_pool/ages.json에 캐시, 모델이 없으면 라벨 나이대로 대신한다."""
+        cache_p = FACE_POOL_DIR / "ages.json"
+        cache = json.loads(cache_p.read_text()) if cache_p.exists() else {}
+        missing = [it for it in self.items if str(it["seed"]) not in cache]
+        if missing:
+            try:
+                from .face_models import get_models
+                m = get_models()
+            except Exception:  # noqa: BLE001 — 모델이 없으면 라벨로 대신
+                m = None
+            if m is not None and m.has_genderage:
+                for it in missing:
+                    ga = m.genderage(cv2.imread(str(it["img"])), it["face_row"])
+                    if ga is not None:
+                        cache[str(it["seed"])] = ga[1]
+                cache_p.write_text(json.dumps(cache, sort_keys=True))
+        for it in self.items:
+            it["age_est"] = int(cache.get(str(it["seed"]), AGE_OF_GROUP.get(it["age"], 30)))
+
+    def _build_look(self) -> None:
+        """사람이 단 외모 라벨(동아시아 / 그 밖)로 ArcFace 공간의 '동아시아 외모 방향'을 만든다.
+        영상 속 사람의 ArcFace 벡터를 이 방향에 비춰 외모가 같은 쪽 얼굴을 먼저 고른다(라벨 기준 정확도 약 97%)."""
+        ea = [it["arcface"] for it in self.items if "arcface" in it and it.get("look") == "east_asian"]
+        other = [it["arcface"] for it in self.items if "arcface" in it and it.get("look") != "east_asian"]
+        if len(ea) >= 3 and len(other) >= 3:
+            a = np.mean(ea, 0)
+            b = np.mean(other, 0)
+            self.ea_dir = (a / np.linalg.norm(a) - b / np.linalg.norm(b)).astype(np.float32)
+
+    def look_of(self, arc: np.ndarray | None) -> bool | None:
+        """동아시아 외모면 True, 아니면 False, 판단할 수 없으면 None."""
+        if arc is None or self.ea_dir is None:
+            return None
+        return float(np.dot(arc, self.ea_dir)) > 0
+
     @property
     def available(self) -> bool:
         return bool(self.items)
@@ -86,35 +133,52 @@ class FacePool:
                target_arc: np.ndarray | None = None, arc_max_sim: float = 0.3) -> dict | None:
         """가상 얼굴 선택(작업·사람 기준 고정 → 재합성해도 같은 얼굴).
 
-        ArcFace 벡터가 있으면: 같은 성별 중 "원래 사람과 다른 사람(ArcFace 유사도 < arc_max_sim)이지만
-        외모가 가장 비슷한" 얼굴(나이대가 맞으면 가산점) → 인종·인상이 비슷한 얼굴을 고른다.
-        없으면: 성별 → 나이대 순으로 맞는 후보 중 해시로 고정 선택.
+        먼저 "다른 사람"만 남긴다: 원래 사람과 ArcFace 유사도 < arc_max_sim, 원래 사람·등록자와 SFace 유사도 < max_sim.
+        그다음 성별 → 외모(동아시아 여부) → 추정 나이(±8세, ±15세) 순으로 맞는 후보부터 보고,
+        그 안에서 ArcFace 외모 유사도가 높고 나이 차이가 작은 얼굴을 고른다.
+        맞는 후보가 없으면 나이 → 외모 → 성별 순으로 조건을 하나씩 푼다.
         """
+        swap_ok = uses_inswapper()
+
         def ok(it):
             if it["seed"] in used:
+                return False
+            if it.get("glasses") and not swap_ok:  # 2D 붙이기는 안경까지 붙여 버려 제외(inswapper는 신원만 옮김)
                 return False
             if target_arc is not None and "arcface" in it and float(np.dot(it["arcface"], target_arc)) >= arc_max_sim:
                 return False
             return all(float(np.dot(it["embedding"], a)) < max_sim for a in avoid)
 
-        grp = age_group(age)
-        if target_arc is not None and all("arcface" in it for it in self.items):
-            for tier in ([it for it in self.items if it["gender"] == gender] if gender else [], self.items):
-                pool = [it for it in tier if ok(it)]
-                if pool:
-                    return max(pool, key=lambda it: float(np.dot(it["arcface"], target_arc))
-                               + (0.05 if it["age"] == grp else 0.0))
+        look = self.look_of(target_arc)
 
-        tiers = [
-            [it for it in self.items if it["gender"] == gender and it["age"] == grp],
-            [it for it in self.items if it["gender"] == gender],
-            self.items,
-        ] if gender else [self.items]
-        for tier in tiers:
-            pool = [it for it in tier if ok(it)]
-            if pool:
-                h = int(hashlib.sha256(key.encode()).hexdigest()[:8], 16)
-                return pool[h % len(pool)]
+        def gap(it) -> int:
+            return abs(it["age_est"] - age) if age is not None else 0
+
+        def same_g(it) -> bool:
+            return gender is None or it["gender"] == gender
+
+        def same_l(it) -> bool:
+            return look is None or (it.get("look") == "east_asian") == look
+
+        tiers = (
+            lambda it: same_g(it) and same_l(it) and gap(it) <= AGE_NEAR,
+            lambda it: same_g(it) and same_l(it) and gap(it) <= AGE_FAR,
+            lambda it: same_g(it) and same_l(it),
+            lambda it: same_g(it) and gap(it) <= AGE_NEAR,
+            same_g,
+            lambda it: True,
+        )
+        use_arc = target_arc is not None and all("arcface" in it for it in self.items)
+        h = int(hashlib.sha256(key.encode()).hexdigest()[:8], 16)
+        for cond in tiers:
+            pool = [it for it in self.items if cond(it) and ok(it)]
+            if not pool:
+                continue
+            if use_arc:
+                return max(pool, key=lambda it: float(np.dot(it["arcface"], target_arc)) - AGE_WEIGHT * gap(it))
+            pool.sort(key=lambda it: (gap(it), it["seed"]))
+            near = [it for it in pool if gap(it) <= gap(pool[0]) + 3]
+            return near[h % len(near)]
         return None
 
 

@@ -766,5 +766,67 @@
 "age": "young",
 "ok": true,
 "look": "east_asian"
+},
+{
+"seed": 739,
+"gender": "F",
+"age": "middle",
+"ok": true,
+"look": "east_asian"
+},
+{
+"seed": 516,
+"gender": "F",
+"age": "middle",
+"ok": true,
+"look": "east_asian",
+"glasses": true
+},
+{
+"seed": 198,
+"gender": "F",
+"age": "middle",
+"ok": true,
+"look": "east_asian",
+"glasses": true
+},
+{
+"seed": 361,
+"gender": "F",
+"age": "young",
+"ok": true,
+"look": "east_asian",
+"glasses": true
+},
+{
+"seed": 347,
+"gender": "M",
+"age": "middle",
+"ok": true,
+"look": "east_asian",
+"glasses": true
+},
+{
+"seed": 155,
+"gender": "M",
+"age": "middle",
+"ok": true,
+"look": "east_asian",
+"glasses": true
+},
+{
+"seed": 767,
+"gender": "M",
+"age": "young",
+"ok": true,
+"look": "east_asian",
+"glasses": true
+},
+{
+"seed": 746,
+"gender": "M",
+"age": "young",
+"ok": true,
+"look": "east_asian"
 }
 ]

@@ -369,8 +369,10 @@ def _prepare_swappers(job_id: str, info: dict, masked: set[str]) -> dict:
                 continue
             used.add(it["seed"])
             by_group[g] = make_swapper(cv2.imread(str(it["img"])), it["face_row"])
-            log.info("job %s 사람 %s(ID %s, %s, %s세) → 풀 얼굴 %d(%s, %s)", job_id, g, members, gender,
-                     ages and int(np.median(ages)), it["seed"], it["gender"], it["age"])
+            look = {True: "동아시아", False: "기타", None: "-"}[pool.look_of(target_arc)]
+            log.info("job %s 사람 %s(ID %s, %s, %s세, %s) → 풀 얼굴 %d(%s, 추정 %d세, %s)", job_id, g, members, gender,
+                     ages and int(np.median(ages)), look, it["seed"], it["gender"], it["age_est"],
+                     "동아시아" if it.get("look") == "east_asian" else "기타")
         out[tid] = by_group[g]
     return out
 
