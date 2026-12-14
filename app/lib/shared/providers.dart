@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -28,9 +29,21 @@ class ServerUrlNotifier extends Notifier<String> {
   }
 }
 
+/// 이 폰의 고유번호(처음 실행 때 무작위로 만들어 저장). 서버가 등록자·작업을 기기별로 나누는 데 쓴다.
+/// 로그인·개인정보 없이 "내 폰에서 만든 것만 보이게" 하는 용도. 앱을 지우면 새 번호가 된다.
+final deviceIdProvider = Provider<String>((ref) {
+  final store = ref.watch(localStoreProvider);
+  final saved = store.getString('device_id');
+  if (saved != null && saved.length >= 16) return saved;
+  final r = Random.secure();
+  final id = List.generate(16, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  store.putString('device_id', id);
+  return id;
+});
+
 final repositoryProvider = Provider<PrivacyRepository>((ref) {
   if (Env.useMock) return MockPrivacyRepository(ref.watch(localStoreProvider));
-  return ApiPrivacyRepository(baseUrl: ref.watch(serverUrlProvider));
+  return ApiPrivacyRepository(baseUrl: ref.watch(serverUrlProvider), deviceId: ref.watch(deviceIdProvider));
 });
 
 // ---------------- 등록자 ----------------

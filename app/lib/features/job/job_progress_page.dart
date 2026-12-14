@@ -7,6 +7,7 @@ import '../../shared/providers.dart';
 import '../../shared/routes/app_router.dart';
 import '../../ui/theme.dart';
 import '../../ui/widgets.dart';
+import 'stage_art.dart';
 
 /// 처리 진행 화면. 서버 진행률을 주기적으로 조회한다.
 class JobProgressPage extends ConsumerWidget {
@@ -61,27 +62,32 @@ class _Body extends StatelessWidget {
               tween: Tween(end: job.progress),
               duration: const Duration(milliseconds: 700),
               curve: Curves.easeOutCubic,
-              builder: (_, v, _) => SizedBox.square(
-                dimension: 180,
-                child: CustomPaint(
-                  painter: _RingPainter(v, failed),
-                  child: Center(
-                    child: Column(mainAxisSize: MainAxisSize.min, children: [
-                      Text.rich(TextSpan(children: [
-                        TextSpan(
-                            text: '${(v * 100).round()}',
-                            style: const TextStyle(fontSize: 48, fontWeight: FontWeight.w800, height: 1)),
-                        const TextSpan(text: '%', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
-                      ]), style: const TextStyle(color: Colors.white)),
-                      const SizedBox(height: 6),
-                      Text(
-                        failed ? '처리 실패' : job.isDone ? '완료' : job.stage.label,
-                        style: TextStyle(color: Colors.white.withValues(alpha: 0.8), fontSize: 13, fontWeight: FontWeight.w600),
-                      ),
-                    ]),
+              builder: (_, v, _) => Column(children: [
+                // 진행 링 가운데: 지금 단계를 보여 주는 움직이는 그림
+                SizedBox.square(
+                  dimension: 190,
+                  child: CustomPaint(
+                    painter: _RingPainter(v, failed),
+                    child: Center(child: StageArt(stage: job.stage, done: job.isDone, failed: failed)),
                   ),
                 ),
-              ),
+                const SizedBox(height: 14),
+                Text.rich(TextSpan(children: [
+                  TextSpan(
+                      text: '${(v * 100).round()}',
+                      style: const TextStyle(fontSize: 40, fontWeight: FontWeight.w800, height: 1)),
+                  const TextSpan(text: '%', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                ]), style: const TextStyle(color: Colors.white)),
+                const SizedBox(height: 6),
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 350),
+                  child: Text(
+                    failed ? '처리 실패' : job.isDone ? '완료' : job.stage.label,
+                    key: ValueKey('${job.stage}${job.isDone}$failed'),
+                    style: TextStyle(color: Colors.white.withValues(alpha: 0.85), fontSize: 15, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ]),
             ),
             const SizedBox(height: 16),
             Text(job.fileName,

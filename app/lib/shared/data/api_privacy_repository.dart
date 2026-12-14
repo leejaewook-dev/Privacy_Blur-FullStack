@@ -10,10 +10,12 @@ import 'privacy_repository.dart';
 /// FastAPI 서버와 통신하는 저장소. 엔드포인트는 API_CONTRACT.md에 정리했다.
 /// (백엔드 구현 전이라 아직 실서버로 검증하지 않았다.)
 class ApiPrivacyRepository implements PrivacyRepository {
-  ApiPrivacyRepository({String? baseUrl, Dio? dio})
+  /// [deviceId]: 이 폰의 고유번호. 서버는 등록자·작업을 이 번호별로만 보여 준다(로그인 없음).
+  ApiPrivacyRepository({String? baseUrl, String? deviceId, Dio? dio})
       : _dio = dio ??
             Dio(BaseOptions(
               baseUrl: baseUrl ?? Env.baseUrl,
+              headers: {'X-Device-Id': ?deviceId},
               contentType: Headers.jsonContentType,
               connectTimeout: const Duration(seconds: 15),
               receiveTimeout: const Duration(seconds: 60),

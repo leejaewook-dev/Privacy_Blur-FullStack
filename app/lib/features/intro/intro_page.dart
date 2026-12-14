@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../shared/job_alerts.dart';
 import '../../shared/routes/app_router.dart';
 import '../../ui/theme.dart';
 
@@ -31,6 +32,9 @@ class _IntroPageState extends State<IntroPage> with SingleTickerProviderStateMix
     if (_left || !mounted) return;
     _left = true;
     context.go(Routes.home);
+    // 완료 알림을 눌러 앱이 켜진 경우 → 홈 위에 결과 화면
+    final jobId = JobAlerts.takeLaunchJobId();
+    if (jobId != null) appRouter.push(Routes.result(jobId));
   }
 
   @override

@@ -82,6 +82,7 @@ class _EditorState extends ConsumerState<_Editor> {
             manualMasks: _masks,
           );
       ref.invalidate(jobProvider(widget.job.id));
+      await ref.read(jobsProvider.notifier).refresh(); // 다시 처리 시작 → 진행 알림
       if (!mounted) return;
       showSnack(context, '직접 가린 영역 ${_masks.length}개를 저장했어요');
       context.pop();
