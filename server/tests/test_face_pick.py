@@ -99,3 +99,28 @@ def test_without_arcface_uses_age_then_hash(pool):
     it = pool.choose("job:1", "F", 44, [], set(), 0.25, None, 0.3)
     assert it["seed"] in (2, 4)  # 외모를 모르면 나이가 가까운 여성 중에서 고정 선택
     assert pool.choose("job:1", "F", 44, [], set(), 0.25, None, 0.3)["seed"] == it["seed"]
+
+
+def test_candidates_start_with_choose_and_follow_tiers(pool):
+    """후보 목록의 첫 번째는 choose와 같고, 같은 얼굴 없이 알맞은 순서(같은 성별 먼저)로 이어진다."""
+    target = vec(0, 5)
+    cands = pool.candidates("job:1", "F", 44, [], set(), 0.25, target, 0.3, k=4)
+    assert cands[0]["seed"] == pool.choose("job:1", "F", 44, [], set(), 0.25, target, 0.3)["seed"]
+    seeds = [c["seed"] for c in cands]
+    assert len(seeds) == len(set(seeds))
+    genders = [c["gender"] for c in cands]
+    assert genders == sorted(genders, key=lambda g: g != "F")  # 여성 후보가 남성 후보보다 앞
+
+
+def test_pick_verified_rules():
+    """교체 후 검증: 여유 기준 미만 첫 후보 → 없으면 기준 미만 중 가장 덜 닮은 후보 → 없으면 블러."""
+    a, b, c = {"seed": 1}, {"seed": 2}, {"seed": 3}
+    pick = face_synth.pick_verified
+    scores = {1: 0.35, 2: 0.25, 3: 0.10}
+    assert pick([a, b, c], lambda it: scores[it["seed"]], 0.30, 0.40) == (b, 0.25)       # 알맞은 순서상 먼저 통과한 후보
+    scores = {1: 0.38, 2: 0.36, 3: 0.39}
+    assert pick([a, b, c], lambda it: scores[it["seed"]], 0.30, 0.40) == (b, 0.36)       # 모두 여유 기준 위 → 가장 덜 닮은 후보
+    scores = {1: 0.55, 2: 0.47, 3: 0.61}
+    assert pick([a, b, c], lambda it: scores[it["seed"]], 0.30, 0.40) == (None, 0.47)    # 모두 인식됨 → 블러
+    assert pick([a, b], lambda it: None, 0.30, 0.40) == (a, None)                        # 검증할 프레임 없음 → 첫 후보
+    assert pick([], lambda it: 0.0, 0.30, 0.40) == (None, None)                          # 후보 없음 → 블러

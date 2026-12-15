@@ -23,6 +23,10 @@ STYLEGAN_CODE_DIR = ROOT / "third_party" / "stylegan2-ada-pytorch"
 SYNTH_MAX_SIM = 0.25      # 풀 얼굴이 원래 사람·등록자와 이 이상 닮으면 탈락
 SAME_PERSON_SIM = 0.5     # 끊긴 추적 ID를 같은 사람으로 묶는 임베딩 유사도
 ARC_MAX_SIM = float(os.getenv("PB_ARC_MAX_SIM", "0.3"))  # 가상 얼굴이 원래 사람과 ArcFace로 이 이상 닮으면 제외
+# 교체 후 검증: 후보 얼굴로 표본 프레임을 실제로 바꿔 보고, 바뀐 얼굴이 원래 사람으로 인식되는지(SFace) 확인
+SWAP_VERIFY_K = int(os.getenv("PB_SWAP_VERIFY_K", "6"))            # 검증할 후보 수(알맞은 순서대로)
+SWAP_VERIFY_SAMPLES = 3                                             # 사람마다 검증에 쓰는 프레임 수
+SWAP_VERIFY_SAFE = float(os.getenv("PB_SWAP_VERIFY_SAFE", "0.30"))  # 이 미만이면 바로 채택(재식별 기준 TAU보다 여유)
 
 MAX_UPLOAD_BYTES = int(os.getenv("PB_MAX_UPLOAD_MB", "500")) * 1024 * 1024
 

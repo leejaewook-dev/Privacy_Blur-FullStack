@@ -98,17 +98,20 @@ def main() -> None:
         t0 = time.time()
         pipeline.analyze("eval")
         sec = time.time() - t0
+        info = json.loads((WORK_DIR / "eval" / "tracks.json").read_text())  # 판별 지표는 이 분석 결과로
         synth = None
         if args.synthetic:
+            # 앱은 가상 얼굴 모드로 분석해 사람마다 ArcFace(외모 매칭용)를 구한 뒤 합성한다 → 같은 경로로 다시 분석
             db.update_job("eval", options={**job["options"], "face_mode": "synthetic"})
+            pipeline.analyze("eval")
             t1 = time.time()
             pipeline.compose("eval")
             rep = db.get_job("eval")["report"]
             synth = {"reid_rate": rep.get("reid_rate"), "reid_checks": rep.get("reid_checks"),
+                     "swap_people": rep.get("swap_people"), "swap_blurred": rep.get("swap_blurred"),
                      "compose_sec": round(time.time() - t1, 1),
                      "compose_fps": round(n / (time.time() - t1), 2)}
 
-    info = json.loads((WORK_DIR / "eval" / "tracks.json").read_text())
     masked = {tid for tid, d in info["tracks"].items() if d["verdict"] in ("other", "review")}
 
     ys = {"all": ([], []), "bright": ([], []), "dark": ([], [])}

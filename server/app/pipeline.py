@@ -33,6 +33,9 @@ from .config import (
     RESULT_DIR,
     ARC_MAX_SIM,
     SAME_PERSON_SIM,
+    SWAP_VERIFY_K,
+    SWAP_VERIFY_SAFE,
+    SWAP_VERIFY_SAMPLES,
     SYNTH_MAX_SIM,
     TAU,
     TAU_ENH,
@@ -41,7 +44,8 @@ from .config import (
 )
 from .face_models import get_models
 from .storage import get_storage
-from .face_synth import InSwapper, arcface_embed, draw_ai_label, frontal_enough, get_pool, make_swapper
+from .face_synth import (InSwapper, arcface_embed, draw_ai_label, frontal_enough, get_pool, make_swapper,
+                         pick_verified)
 from .lowlight import build_det_input, video_brightness_probe
 from . import text_privacy
 
@@ -309,12 +313,19 @@ def _blur(img: np.ndarray, x1, y1, x2, y2) -> None:
     img[y1:y2, x1:x2] = cv2.GaussianBlur(roi, (k, k), 0)
 
 
-def _prepare_swappers(job_id: str, info: dict, masked: set[str]) -> dict:
-    """가릴 사람마다 얼굴 풀에서 성별·나이대가 맞고 원래 사람·등록자와 닮지 않은 얼굴을 고른다.
+def _lm5(r) -> np.ndarray:
+    return np.asarray(r[5:15], np.float32).reshape(5, 2)
+
+
+def _prepare_swappers(job_id: str, info: dict, masked: set[str], src) -> tuple[dict, dict]:
+    """가릴 사람마다 얼굴 풀에서 성별·외모·나이가 맞고 원래 사람·등록자와 닮지 않은 얼굴을 고른다.
+    알맞은 후보 몇 개로 그 사람의 표본 프레임을 실제로 바꿔 보고(교체 후 검증), 바뀐 얼굴이 원래 사람으로
+    인식되지 않는 후보를 쓴다. 어떤 후보로도 인식되면 그 사람은 블러로 가린다.
     같은 영상 안에서는 서로 다른 얼굴을 쓰고, 작업·ID로 고정해 재합성해도 같은 얼굴이 나온다."""
+    stats = {"people": 0, "blurred": 0}
     pool = get_pool()
     if not pool.available:
-        return {}
+        return {}, stats
     refs = [np.asarray(r, np.float32) for r in info.get("refs", [])]
     tracks = info["tracks"]
     tids = sorted((t for t in masked if tracks[t]["frames"] >= 3), key=int)
@@ -343,6 +354,41 @@ def _prepare_swappers(job_id: str, info: dict, masked: set[str]) -> dict:
             if not overlap and sim >= SAME_PERSON_SIM:
                 group[root(b)] = root(a)
 
+    # 교체 후 검증용 표본: 사람마다 크고 정면인 프레임 몇 장(재식별 검사 프레임과 겹치지 않게, 10프레임 이상 간격)
+    member_of = {t: root(t) for t in tids}
+    rows_by_g: dict[str, list] = {}
+    for fi, rows in enumerate(info["per_frame"]):
+        if fi % REID_INTERVAL == 0:
+            continue
+        for r in rows:
+            t = str(int(r[0]))
+            if (t in member_of and len(r) >= 15 and r[3] >= 28 and tracks[t].get("embedding") is not None
+                    and frontal_enough(_lm5(r))):
+                rows_by_g.setdefault(member_of[t], []).append((r[3], fi, r))
+    samples: dict[str, list] = {}
+    for g, lst in rows_by_g.items():
+        chosen: list = []
+        for _, fi, r in sorted(lst, key=lambda x: (-x[0], x[1])):
+            if all(abs(fi - c[0]) >= 10 for c in chosen):
+                chosen.append((fi, r))
+            if len(chosen) >= SWAP_VERIFY_SAMPLES:
+                break
+        samples[g] = chosen
+    need = {fi for ch in samples.values() for fi, _ in ch}
+    frames: dict[int, np.ndarray] = {}
+    if need:
+        cap = cv2.VideoCapture(str(src))
+        fi = 0
+        while fi <= max(need):
+            ok, fr = cap.read()
+            if not ok:
+                break
+            if fi in need:
+                frames[fi] = fr
+            fi += 1
+        cap.release()
+    models = get_models()
+
     out: dict = {}
     by_group: dict = {}
     used: set[int] = set()
@@ -363,18 +409,61 @@ def _prepare_swappers(job_id: str, info: dict, masked: set[str]) -> dict:
             if arcs:
                 target_arc = np.mean(arcs, axis=0)
                 target_arc /= np.linalg.norm(target_arc) + 1e-9
-            it = pool.choose(f"{job_id}:{g}", gender, int(np.median(ages)) if ages else None,
-                             refs + embs, used, SYNTH_MAX_SIM, target_arc, ARC_MAX_SIM)
-            if it is None:
-                continue
-            used.add(it["seed"])
-            by_group[g] = make_swapper(cv2.imread(str(it["img"])), it["face_row"])
+            cands = pool.candidates(f"{job_id}:{g}", gender, int(np.median(ages)) if ages else None,
+                                    refs + embs, used, SYNTH_MAX_SIM, target_arc, ARC_MAX_SIM, k=SWAP_VERIFY_K)
+            built: dict[int, object] = {}
+
+            def score(it, g=g, built=built):
+                """이 후보로 표본 프레임을 바꿨을 때 원래 사람과 가장 닮은 정도(SFace)."""
+                sw = built.get(it["seed"])
+                if sw is None:
+                    sw = built[it["seed"]] = make_swapper(cv2.imread(str(it["img"])), it["face_row"])
+                sims = []
+                for fi, r in samples.get(g, []):
+                    if fi not in frames:
+                        continue
+                    f2 = frames[fi].copy()
+                    try:
+                        if sw.apply(f2, _lm5(r)):
+                            e = models.embed(f2, np.asarray([*r[1:15], 1.0], np.float32))
+                            sims.append(float(np.dot(e, np.asarray(tracks[str(int(r[0]))]["embedding"], np.float32))))
+                    except cv2.error:
+                        pass
+                return max(sims) if sims else None
+
+            it, s = pick_verified(cands, score, SWAP_VERIFY_SAFE, TAU)
+            stats["people"] += 1
             look = {True: "동아시아", False: "기타", None: "-"}[pool.look_of(target_arc)]
-            log.info("job %s 사람 %s(ID %s, %s, %s세, %s) → 풀 얼굴 %d(%s, 추정 %d세, %s)", job_id, g, members, gender,
-                     ages and int(np.median(ages)), look, it["seed"], it["gender"], it["age_est"],
-                     "동아시아" if it.get("look") == "east_asian" else "기타")
-        out[tid] = by_group[g]
-    return out
+            if it is None:
+                by_group[g] = None
+                stats["blurred"] += 1
+                log.info("job %s 사람 %s(ID %s, %s, %s세, %s) → 후보 %d개 %s → 블러", job_id, g, members, gender,
+                         ages and int(np.median(ages)), look, len(cands),
+                         f"모두 바꾼 뒤에도 원래 사람으로 인식(최소 {s:.2f})" if s is not None else "없음")
+            else:
+                used.add(it["seed"])
+                by_group[g] = built.get(it["seed"]) or make_swapper(cv2.imread(str(it["img"])), it["face_row"])
+                log.info("job %s 사람 %s(ID %s, %s, %s세, %s) → 풀 얼굴 %d(%s, 추정 %d세, %s), 교체 후 유사도 %s(후보 %d/%d)",
+                         job_id, g, members, gender, ages and int(np.median(ages)), look, it["seed"], it["gender"],
+                         it["age_est"], "동아시아" if it.get("look") == "east_asian" else "기타",
+                         f"{s:.2f}" if s is not None else "-", cands.index(it) + 1, len(cands))
+        if by_group[g] is not None:
+            out[tid] = by_group[g]
+    return out, stats
+
+
+_FFMPEG: str | None = None
+
+
+def _ffmpeg_exe() -> str | None:
+    """ffmpeg 경로(처음 찾은 값을 계속 씀). 긴 작업 끝에서 찾다 실패하는 일이 없게 합성 시작 때 미리 찾는다."""
+    global _FFMPEG
+    if _FFMPEG is None:
+        try:
+            _FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+        except RuntimeError:
+            _FFMPEG = shutil.which("ffmpeg")
+    return _FFMPEG
 
 
 def _merge(segs: list[list[int]]) -> list[list[int]]:
@@ -395,6 +484,7 @@ def compose(job_id: str) -> None:
     info = json.loads((work / "tracks.json").read_text())
     fps = info["fps"]
     t0 = time.time()
+    ffmpeg = _ffmpeg_exe()
 
     # 사용자 결정 반영(얼굴 face_<추적ID>, 글자 text_<번호>)
     keep_ids = {r["id"] for r in job.get("review_items", []) if r.get("decision") == "keep"}
@@ -407,7 +497,8 @@ def compose(job_id: str) -> None:
     manual = job.get("manual_masks", [])
     mode = opts.get("face_mode", "mosaic")
     apply = _mosaic if mode == "mosaic" else _blur
-    swappers = _prepare_swappers(job_id, info, masked) if mode == "synthetic" else {}
+    swappers, swap_stats = (_prepare_swappers(job_id, info, masked, src) if mode == "synthetic"
+                            else ({}, {"people": 0, "blurred": 0}))
     smooth: dict[str, np.ndarray] = {}   # 추적 ID별 랜드마크 EMA(떨림 줄이기)
     texts_path = work / "texts.json"
     text_info = json.loads(texts_path.read_text(encoding="utf-8")) if texts_path.exists() and opts.get("text_types") else None
@@ -480,15 +571,19 @@ def compose(job_id: str) -> None:
     # H.264로 변환 + 원본 오디오 붙이기(안드로이드 재생 호환)
     out = RESULT_DIR / f"{job_id}.mp4"
     cmd = [
-        imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error",
+        ffmpeg or "ffmpeg", "-y", "-loglevel", "error",
         "-i", str(tmp), "-i", str(src),
         "-map", "0:v:0", "-map", "1:a:0?",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-shortest", "-movflags", "+faststart", str(out),
     ]
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    if r.returncode != 0:
-        log.warning("ffmpeg 실패, mp4v 그대로 사용: %s", r.stderr[-500:])
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        err = r.stderr[-500:] if r.returncode != 0 else None
+    except OSError as e:  # ffmpeg 실행 자체가 안 될 때도 결과는 남긴다
+        err = repr(e)
+    if err is not None:
+        log.warning("ffmpeg 실패, mp4v 그대로 사용: %s", err)
         shutil.copy(tmp, out)
     tmp.unlink(missing_ok=True)
 
@@ -517,6 +612,9 @@ def compose(job_id: str) -> None:
         # 가상 얼굴로 바꾼 뒤에도 원래 사람으로 인식된 비율(기획서 목표: 1% 미만)
         "reid_rate": round(reid_hits / reid_checks, 4) if reid_checks else None,
         "reid_checks": reid_checks,
+        # 교체 후 검증: 가상 얼굴로 바꿀 사람 수와, 어떤 후보로도 원래 사람으로 인식돼 블러로 가린 사람 수
+        "swap_people": swap_stats["people"],
+        "swap_blurred": swap_stats["blurred"],
     }
     get_storage().save_result(out, out.name)
     db.update_job(job_id, report=report, result_key=out.name, result_version=int(time.time()),

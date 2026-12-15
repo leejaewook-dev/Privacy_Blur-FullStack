@@ -131,7 +131,14 @@ class FacePool:
     def choose(self, key: str, gender: str | None, age: int | None,
                avoid: list[np.ndarray], used: set[int], max_sim: float,
                target_arc: np.ndarray | None = None, arc_max_sim: float = 0.3) -> dict | None:
-        """가상 얼굴 선택(작업·사람 기준 고정 → 재합성해도 같은 얼굴).
+        """가장 알맞은 가상 얼굴 하나(candidates의 첫 후보)."""
+        c = self.candidates(key, gender, age, avoid, used, max_sim, target_arc, arc_max_sim, k=1)
+        return c[0] if c else None
+
+    def candidates(self, key: str, gender: str | None, age: int | None,
+                   avoid: list[np.ndarray], used: set[int], max_sim: float,
+                   target_arc: np.ndarray | None = None, arc_max_sim: float = 0.3, k: int = 1) -> list[dict]:
+        """가상 얼굴 후보를 알맞은 순서대로 최대 k개(작업·사람 기준 고정 → 재합성해도 같은 순서).
 
         먼저 "다른 사람"만 남긴다: 원래 사람과 ArcFace 유사도 < arc_max_sim, 원래 사람·등록자와 SFace 유사도 < max_sim.
         그다음 성별 → 외모(동아시아 여부) → 추정 나이(±8세, ±15세) 순으로 맞는 후보부터 보고,
@@ -170,16 +177,42 @@ class FacePool:
         )
         use_arc = target_arc is not None and all("arcface" in it for it in self.items)
         h = int(hashlib.sha256(key.encode()).hexdigest()[:8], 16)
+        out: list[dict] = []
+        taken: set[int] = set()
         for cond in tiers:
-            pool = [it for it in self.items if cond(it) and ok(it)]
+            pool = [it for it in self.items if it["seed"] not in taken and cond(it) and ok(it)]
             if not pool:
                 continue
-            if use_arc:
-                return max(pool, key=lambda it: float(np.dot(it["arcface"], target_arc)) - AGE_WEIGHT * gap(it))
-            pool.sort(key=lambda it: (gap(it), it["seed"]))
-            near = [it for it in pool if gap(it) <= gap(pool[0]) + 3]
-            return near[h % len(near)]
-        return None
+            if use_arc:  # 외모가 비슷하고 나이 차이가 작은 순(같으면 원래 순서)
+                pool.sort(key=lambda it: -(float(np.dot(it["arcface"], target_arc)) - AGE_WEIGHT * gap(it)))
+            else:  # 나이가 가장 가까운 무리에서 해시로 시작점을 정해 고정하되 고르게 쓰이게
+                pool.sort(key=lambda it: (gap(it), it["seed"]))
+                near = [it for it in pool if gap(it) <= gap(pool[0]) + 3]
+                s = h % len(near)
+                pool = near[s:] + near[:s] + pool[len(near):]
+            for it in pool[:k - len(out)]:
+                out.append(it)
+                taken.add(it["seed"])
+            if len(out) >= k:
+                break
+        return out
+
+
+def pick_verified(cands: list[dict], score, safe: float, limit: float) -> tuple[dict | None, float | None]:
+    """교체 후 검증으로 후보 고르기. score(후보) = 그 얼굴로 실제로 바꾼 표본 프레임들이 원래 사람과 닮은 정도(SFace 최대값,
+    검증할 프레임이 없으면 None). 알맞은 순서대로 보며 safe 미만인 첫 후보를 고르고, 없으면 가장 덜 닮은 후보를 limit 미만일
+    때만 고른다. 어떤 후보로 바꿔도 원래 사람으로 인식되면 (None, 점수) → 가상 얼굴 대신 블러.
+    """
+    best: tuple[dict, float] | None = None
+    for it in cands:
+        s = score(it)
+        if s is None or s < safe:
+            return it, s
+        if best is None or s < best[1]:
+            best = (it, s)
+    if best is not None and best[1] < limit:
+        return best
+    return None, (best[1] if best else None)
 
 
 _pool: FacePool | None = None
