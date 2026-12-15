@@ -921,14 +921,14 @@ def hang_indent(p: Paragraph, in_table: bool) -> None:
         if in_table:
             base, hang = 0.0, (0.45 if circled else 0.3)
         else:
-            base, hang = (0.3 if spaces < 4 else 0.9), (0.65 if circled else 0.4)
+            base, hang = (0.3 if spaces < 4 else 0.8), (0.55 if circled else 0.35)
         runs[0].text = mark + "\t" + t0[m.end():]
     else:
         c = CONT_RE.match(t0)  # 글머리 없이 들여쓴 이어지는 줄 → 윗줄 글자에 맞춘다
         if not c:
             return
         spaces = len(c.group(1))
-        base, hang = (0.0, 0.3) if in_table else ((0.3 if spaces < 4 else 0.9), 0.4)
+        base, hang = (0.0, 0.3) if in_table else ((0.3 if spaces < 4 else 0.8), 0.35)
         runs[0].text = t0[c.end():]
         pf = p.paragraph_format
         pf.left_indent, pf.first_line_indent = Cm(base + hang), Cm(0)
@@ -964,10 +964,26 @@ def page_break_before(p: Paragraph) -> None:
         e.set(qn("w:val"), "2")
 
 
+BODY_PT, LIST_PT = 11, 10.5   # 본문·별첨 목록 글자 크기(양식 안내 문구 13pt·12pt를 줄임, 소제목 13pt와 구분)
+
+
+def body_size(p: Paragraph) -> None:
+    """본문 문단의 13pt → 11pt, 12pt → 10.5pt(문단 기호 크기까지 바꿔 줄 높이도 함께 줄어든다)."""
+    if p.style is not None and p.style.name.startswith("Heading"):
+        return
+    m = {26: BODY_PT, 24: LIST_PT}
+    for rpr in p._element.iter(qn("w:rPr")):
+        for tag in ("w:sz", "w:szCs"):
+            e = rpr.find(qn(tag))
+            if e is not None and int(e.get(qn("w:val"))) in m:
+                e.set(qn("w:val"), str(int(m[int(e.get(qn("w:val")))] * 2)))
+
+
 def tidy(doc) -> None:
     for p in doc.paragraphs:
         page_break_before(p)
         hang_indent(p, False)
+        body_size(p)
     for t in doc.tables:
         for row in t.rows:
             for c in row.cells:
