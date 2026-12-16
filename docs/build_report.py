@@ -276,7 +276,7 @@ def fill(doc) -> None:
         ["· 소스코드: ", (REPO, {"link": REPO})],
         ["· 앱(APK): ", (APK, {"link": APK})],
         "   AWS 서버에 연결된 실제 처리 앱(PrivacyBlur-server.apk), 로그인 없음",
-        ["· 시연 영상: ", ("[제출 전 시연 영상 링크 입력]", {"hl": True})]], S)
+        "· 시연 영상: 별도 파일로 첨부"], S)
     cell(s.rows[9].cells[1], [
         f"· 판별 F1 0.746(논문 방법) → {b['f1']:.3f}, 재식별률 "
         + (f"{nv_reid*100:.1f}% → " if nv_reid is not None else "") + f"{syn.get('reid_rate', 0)*100:.1f}%(교체 후 검증)",
@@ -448,7 +448,7 @@ def fill(doc) -> None:
             oth.append(c_)
     cell(oth[1], ["클라우드·테스트·평가"], align=None)
     cell(oth[-1], ["· AWS: EC2 m7i-flex.large·고정 IP, S3, IAM 역할(무료 플랜 크레딧, 12/31까지 운영)",
-                   "· 테스트: pytest 38개(S3는 moto로 흉내, 민감 텍스트·기기별 분리·가상 얼굴 선택·교체 후 검증) / 평가: 수동 정답 1,487프레임"])
+                   "· 테스트: pytest 52개(S3는 moto로 흉내, 민감 텍스트·기기별 분리·가상 얼굴 선택·교체 후 검증) / 평가: 수동 정답 1,487프레임"])
 
     # ===== 추진 일정 =====
     sch = T[7]
@@ -490,7 +490,8 @@ def fill(doc) -> None:
     cell(second[0], ["주요", "기능", "(2)", "앱·배포"], size=9, align=None)
     anchor = find(doc, "적용하려는 AI에 대한 설명")   # 같은 본문 서식을 빌려 만든 뒤 일정 표 바로 뒤로 옮긴다
     role = after(anchor, ["  - 역할·일정: 1인 개발로 \"AI 서버\"와 \"앱·배포\"를 병행했다. API 계약을 먼저 정해 앱은 Mock 모드로 "
-                          "만들었고, 판별 구현(4~6주)을 정량 평가(6~7주)보다 앞에 두었다."], 13)
+                          "만들었고, 판별 구현(4~6주)을 정량 평가(6~7주)보다 앞에 두었다. 7주 이후(12/9~12/16)에는 실기기 피드백 반영(교체 후 검증, "
+                          "신분증 처리), AWS 운영, 보고서 정리를 했다."], 13)
     sch._tbl.addnext(role._element)
     # 표 뒤 여백용 빈 문단이 밀려 쪽 나눔만 남은 빈 쪽이 생기지 않게, 쪽 나눔이 없는 빈 문단 2개를 지운다
     nxt = role._element.getnext()
@@ -592,6 +593,7 @@ def fill(doc) -> None:
         + (f"(재식별률 {nv_reid*100:.1f}%)" if nv_reid is not None else ""),
         "· 추적이 끊기면 같은 사람에게 다른 가상 얼굴이 붙음",
         "· 기존 정규식의 지명 규칙이 '영업시간·자동차' 같은 일반 단어까지 가림",
+        "· 신분증을 눕혀 찍으면 글자를 못 읽고, 글자 블러가 카드를 크게 덮어 어색함",
         "· 삼성 HDR(HEVC 10bit) 원본을 일부 기기에서 재생 못 해 결과까지 안 보임",
         "· 처리 중 앱을 나가면 진행 상황을 알 수 없음"])
     cell(pb.rows[1].cells[2], [
@@ -601,6 +603,7 @@ def fill(doc) -> None:
         f"않는 얼굴만 쓰고, 모두 인식되면 블러 → 재식별률 {syn.get('reid_rate', 0)*100:.1f}%",
         "· 같은 프레임에 함께 나오지 않고 유사도가 높은 ID를 같은 사람으로 묶음",
         "· 어절 끝(강남구·역삼동)에서만 보도록 좁히고 날짜·시각 제외, 애매한 글자는 \"확인 필요\"로 사용자에게 확인",
+        "· 제목(주민등록증 등)으로 신분증을 알아보고 90°·270° 돌려서도 읽음, 이름·주민번호·주소 줄만 얇게 모자이크",
         "· 원본·결과 플레이어를 분리해 결과는 항상 재생, 원본만 안내",
         "· 포그라운드 서비스로 앱 밖에서도 진행률 알림, 끝나면 완료 알림(누르면 결과 화면)"])
     cell(pb.rows[2].cells[1], [
@@ -645,7 +648,7 @@ def fill(doc) -> None:
         "리포트 확인 ④ 필요하면 \"확인 필요\" 결정·직접 가리기 ⑤ 저장·공유",
         "    · 사용 팁: 10~20초 길이의 짧은 영상을 권장한다(서버가 CPU로 처리해 1분 영상은 몇 분 걸림). 처리 중 앱을 나가도 "
         "알림으로 진행률과 완료를 알려 준다.",
-        ["- 시연 영상: ", ("[제출 전 시연 영상 링크 입력]", {"hl": True})],
+        "- 시연 영상: 별도 파일로 첨부(실기기 촬영·처리 과정 시연)",
         ["- 소스코드(GitHub): ", (REPO, {"link": REPO})],
         "    · app/ (Flutter 앱), server/ (FastAPI AI 서버), deploy/ (AWS 배포 스크립트), docs/ (보고서 그림·평가)",
     ])
@@ -672,7 +675,7 @@ def fill(doc) -> None:
         ["사용성 설문(SUS)", "-", "미실시", "지인 시연 피드백으로 대체"],
         ["GPU 가속·HTTPS", "-", "향후 과제", "-"],
     ], [5.8, 1.6, 4.2, 5.0], T[10], like=p)
-    write(cur, ["  - 품질 확인: 서버 자동 테스트 38개(S3 저장·민감 텍스트·저조도·기기별 분리·가상 얼굴 선택·교체 후 검증) 통과, 실기기 2대"
+    write(cur, ["  - 품질 확인: 서버 자동 테스트 52개(S3 저장·민감 텍스트·저조도·기기별 분리·가상 얼굴 선택·교체 후 검증) 통과, 실기기 2대"
                 "(갤럭시 Z 폴드·S23)에서 등록 → 처리 → 결과 확인, AWS 서버에서 실제 영상 처리 확인"], 13)
     cur = after(cur, [
         "  - 앱 화면: 인트로(사람 실루엣 위로 스캔 라인이 지나가며 모자이크가 선명해지는 애니메이션) → 홈(핵심 문구·주요 버튼·등록자 "
@@ -889,7 +892,7 @@ def fill(doc) -> None:
         ["- 서버·파이프라인 설계: server/README.md (", ("링크", {"link": REPO + "/blob/main/server/README.md"}), ")"],
         ["- AWS 배포 설계·절차: deploy/README.md (", ("링크", {"link": REPO + "/blob/main/deploy/README.md"}), ")"],
         "- 정량 평가 스크립트: server/scripts/eval_research_set.py·eval_text_privacy.py·eval_lowlight.py·eval_face_match.py",
-        "- 자동 테스트(38개): server/tests/ (S3 저장·민감 텍스트·저조도 보정·기기별 분리·가상 얼굴 선택·교체 후 검증)",
+        "- 자동 테스트(52개): server/tests/ (S3 저장·민감 텍스트·저조도 보정·기기별 분리·가상 얼굴 선택·교체 후 검증)",
         "- 가상 얼굴 풀·라벨: server/face_pool/ (labels.json, sheets/), 보고서 그림 생성: docs/make_figures.py",
         "- 외부 모델·자료 출처: YuNet·SFace(OpenCV Zoo, MIT·Apache-2.0), ArcFace w600k_r50·genderage·inswapper_128(InsightFace, "
         "비상업·연구용), StyleGAN2-ADA FFHQ(NVIDIA Source Code License, 비상업), EasyOCR(Apache-2.0), Google ML Kit, "
