@@ -1,4 +1,5 @@
 """민감 텍스트 규칙·가리기 단위 테스트(OCR 모델 없이)."""
+import cv2
 import numpy as np
 import pytest
 
@@ -135,3 +136,27 @@ def test_lowlight_enhance_brightens_dark_frame():
     same, used2 = build_det_input(dark, False)
     assert same is dark and not any(used2.values())
     assert global_enhance(dark).shape == dark.shape
+
+
+def test_plan_covers_carries_card_and_rotation():
+    poly = [[0, 0], [10, 0], [10, 5], [0, 5]]
+    items = [{"id": "text_1", "text": "900101-1234567", "type": "rrn", "sure": True, "card": True, "rot": 90,
+              "hits": [[20, poly]]}]
+    by_frame, counts, _ = tp.plan_covers(items, set(), total_frames=100, every=10)
+    assert counts == {"rrn": 1}
+    assert by_frame[20] == [{"poly": poly, "type": "rrn", "card": True, "rot": 90}]
+    assert tp.plan_masks(items, set(), total_frames=100, every=10)[0][20] == [poly]  # 예전 모양 유지
+
+
+def test_cover_text_card_hides_text_with_dots():
+    img = np.full((200, 300, 3), 235, np.uint8)
+    cv2.putText(img, "900101-1234567", (40, 110), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (20, 20, 20), 2)
+    before = img.copy()
+    tp.cover_text(img, {"poly": [[35, 85], [290, 85], [290, 118], [35, 118]], "type": "rrn", "card": True, "rot": 0})
+    box = img[85:118, 35:290]
+    assert not np.array_equal(box, before[85:118, 35:290])
+    assert (box < 120).mean() < (before[85:118, 35:290] < 120).mean() + 0.2  # ●만 남고 원래 글자는 덮임
+    assert np.array_equal(img[:60], before[:60])  # 먼 곳은 그대로
+    # 누운 글자도 덮이고, 신분증 밖 글자는 예전처럼 블러
+    tp.cover_text(img, {"poly": [[10, 10], [30, 10], [30, 190], [10, 190]], "type": "address", "card": True, "rot": 90})
+    tp.cover_text(img, {"poly": [[100, 150], [200, 150], [200, 180], [100, 180]], "type": "phone", "card": False})

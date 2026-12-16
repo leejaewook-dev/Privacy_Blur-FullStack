@@ -505,7 +505,7 @@ def compose(job_id: str) -> None:
     text_info = json.loads(texts_path.read_text(encoding="utf-8")) if texts_path.exists() and opts.get("text_types") else None
     text_by_frame, text_counts, text_spans = ({}, {}, [])
     if text_info:
-        text_by_frame, text_counts, text_spans = text_privacy.plan_masks(
+        text_by_frame, text_counts, text_spans = text_privacy.plan_covers(
             text_info["items"], keep_ids, info["frames"] or 1, text_info.get("every", text_privacy.OCR_EVERY))
     reid_checks = reid_hits = 0
     models = get_models()
@@ -550,8 +550,8 @@ def compose(job_id: str) -> None:
             x1, y1 = int(max(0, x - px)), int(max(0, y - py))
             x2, y2 = int(min(W, x + w + px)), int(min(H, y + h + py))
             (_blur if sw is not None else apply)(frame, x1, y1, x2, y2)
-        for poly in text_by_frame.get(idx, ()):  # 민감 텍스트 블러
-            text_privacy.blur_polygon(frame, poly)
+        for cover in text_by_frame.get(idx, ()):  # 민감 텍스트(신분증 글자는 ●표시, 그 밖은 블러)
+            text_privacy.cover_text(frame, cover)
         now_ms = idx / fps * 1000
         for m in manual:
             if m["time_ms"] <= now_ms <= m["time_ms"] + MANUAL_MASK_MS:
