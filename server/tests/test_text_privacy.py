@@ -72,6 +72,23 @@ def test_split_rrn_pieces_are_joined():
     assert c[0]["poly"] == [[100, 100], [410, 100], [410, 140], [100, 140]]
 
 
+def test_sideways_text_is_detected_and_mapped_back():
+    tall = [(_box(10 * i, 0, 30, 200), "가", 0.2) for i in range(4)]
+    assert tp._looks_vertical(tall)
+    assert not tp._looks_vertical([(_box(0, 0, 300, 40), "주민등록증", 0.9)] + tall[:2])
+    # 돌린 이미지에서 찾은 위치를 원래 이미지 위치로 정확히 되돌리는지(실제 cv2 회전으로 확인)
+    img = np.zeros((30, 50), np.uint8)
+    img[7, 41] = 255  # (x=41, y=7)
+    for rot in (90, 270):
+        y, x = np.argwhere(tp._rotated(img, rot) == 255)[0]
+        assert tp._unrotate([[x, y]], rot, 50, 30) == [[41.0, 7.0]]
+
+
+def test_id_photo_needs_id_title():
+    img = np.zeros((100, 100, 3), np.uint8)
+    assert tp.id_photo_candidates(img, [(_box(0, 0, 50, 20), "영수증", 0.9)]) == []
+
+
 def test_display_masks_digits_and_email():
     assert tp.display("010-1234-5678") == "01*-12**-56**"
     assert tp.display("hong@test.com") == "ho***@test.com"

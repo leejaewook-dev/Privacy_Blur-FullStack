@@ -8,8 +8,10 @@
   일단 가린 뒤 "확인 필요"로 올려 사용자가 풀 수 있게 한다.
 - 신분증: '주민등록증·운전면허증…' 제목이 보이면 그 카드 위의 글자(이름·주민번호·주소 등)는
   형식과 상관없이 모두 가린다(이름 줄에는 '이름:' 같은 표시가 없어 규칙만으로는 못 찾기 때문).
+  신분증 사진(카드 안의 작은 얼굴)도 함께 가린다(카드를 옆으로 들면 얼굴 단계가 못 찾고, 본인 신분증이면 등록자로 남기 때문).
 - 주민번호는 OCR이 숫자를 비슷한 영문자로 읽어도(9→g, 0→O·u, 1→l·I) 앞 6자리-뒤 7자리 모양이면 찾고,
   같은 줄에서 따로 읽힌 조각('900101-' + '1234567')은 합쳐서도 본다.
+- 글자 상자가 대부분 세로로 길면(카드를 옆으로 들고 찍음) 프레임을 90도씩 돌려 읽어 보고 잘 읽히는 방향을 쓴다.
 - (선택) PB_LLM_TEXT=1 이고 Claude API 자격 증명이 있으면 애매한 글자만 Claude에 보내 한 번 더 판단한다
   (영상·이미지는 보내지 않고 OCR 글자만).
 """
@@ -41,7 +43,8 @@ LLM_MODEL = os.getenv("PB_LLM_MODEL", "claude-opus-5-5")
 
 TEXT_TYPES = ("name", "address", "phone", "account", "plate", "rrn")
 TYPE_LABEL = {"name": "이름", "address": "주소", "phone": "연락처", "account": "계좌번호",
-              "plate": "차량번호", "rrn": "주민등록번호"}
+              "plate": "차량번호", "rrn": "주민등록번호", "photo": "신분증 사진"}
+PHOTO_MAX = 10  # 신분증 사진으로 볼 얼굴 높이 상한(제목 글자 높이 × 이 값). 카드를 든 사람의 실제 얼굴은 훨씬 커서 빠진다
 
 # 자동차 번호판에 쓰는 한글(동·호처럼 주소 글자와 헷갈리지 않게)
 _PLATE = "가나다라마거너더러머버서어저고노도로모보소오조구누두루무부수우주아바사자배하허호"
@@ -257,19 +260,33 @@ def _union_poly(boxes: list[dict]) -> list[list[float]]:
     return [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
 
 
+def _boxes(results) -> list[dict]:
+    return [{"poly": np.asarray(bb, np.float32).reshape(-1, 2).tolist(), "text": t, "conf": float(c),
+             "box": _box(bb)} for bb, t, c in results]
+
+
+def _id_cards(boxes: list[dict]) -> list[tuple[dict, tuple, float]]:
+    """신분증 제목 상자마다 (제목 상자, 카드가 있을 범위, 제목 글자 높이). 범위는 제목 아래·옆으로 카드 크기만큼 넉넉히."""
+    out = []
+    for t in boxes:
+        if _is_id_title(t["text"]):
+            x1, y1, x2, y2 = t["box"]
+            h, cx = max(1.0, y2 - y1), (x1 + x2) / 2
+            out.append((t, (cx - 15 * h, y1 - 2 * h, cx + 22 * h, y1 + 15 * h), h))
+    return out
+
+
 def frame_candidates(results) -> list[dict]:
     """한 프레임의 OCR 결과 [(bbox, 글자, 신뢰도)] → 가릴 후보 [{type, sure, text, conf, poly, ctx}].
     ctx=True는 신분증 문맥으로 찾은 글자(신뢰도가 낮아도 가림)."""
-    boxes = [{"poly": np.asarray(bb, np.float32).reshape(-1, 2).tolist(), "text": t, "conf": float(c),
-              "box": _box(bb)} for bb, t, c in results]
+    boxes = _boxes(results)
     out: list[dict] = []
     used: set[int] = set()
     # 1) 신분증: 제목 아래·옆으로 카드 크기만큼(제목 글자 높이 기준) 넉넉히 본다
-    titles = [b for b in boxes if _is_id_title(b["text"])]
-    for t in titles:
-        x1, y1, x2, y2 = t["box"]
-        h, cx = max(1.0, y2 - y1), (x1 + x2) / 2
-        region = (cx - 15 * h, y1 - 2 * h, cx + 22 * h, y1 + 15 * h)
+    cards = _id_cards(boxes)
+    titles = [t for t, _, _ in cards]
+    for t, region, _ in cards:
+        y1 = t["box"][1]
         on_card = sorted((b for b in boxes if b not in titles and id(b) not in used and _inside(b["box"], region)),
                          key=lambda b: b["box"][1])
         # 이름은 제목 아래, 주민번호 줄보다 위에 있는 첫 글자 줄(주민번호를 못 읽었으면 제목 아래 첫 줄)
@@ -298,6 +315,60 @@ def frame_candidates(results) -> list[dict]:
     return out
 
 
+def id_photo_candidates(img: np.ndarray, results) -> list[dict]:
+    """신분증 제목이 보이면 그 카드 범위 안의 작은 얼굴(신분증 사진)도 가릴 후보로 낸다.
+    카드를 옆으로 들고 찍으면 얼굴 단계가 사진을 못 찾고, 본인 신분증이면 등록자로 보고 남길 수 있어서."""
+    cards = _id_cards(_boxes(results))
+    if not cards:
+        return []
+    from .face_models import get_models  # 얼굴 탐지(YuNet)는 신분증이 보일 때만
+
+    out = []
+    for f in get_models().detect(img):
+        x, y, w, h = (float(v) for v in f[:4])
+        cx, cy = x + w / 2, y + h / 2
+        if any(r[0] <= cx <= r[2] and r[1] <= cy <= r[3] and h <= PHOTO_MAX * th for _, r, th in cards):
+            m = 0.45  # 머리·어깨까지 사진이 다 덮이게
+            out.append({"type": "photo", "sure": True, "text": "(신분증 사진)", "conf": float(f[14]), "ctx": True,
+                        "poly": [[x - m * w, y - m * h], [x + w + m * w, y - m * h],
+                                 [x + w + m * w, y + h + m * h], [x - m * w, y + h + m * h]]})
+    return out
+
+
+# ---------------- 누운 글자(카드를 옆으로 들고 찍음) ----------------
+
+_ROTATE = {90: cv2.ROTATE_90_CLOCKWISE, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}
+
+
+def _rotated(img: np.ndarray, rot: int) -> np.ndarray:
+    return img if rot == 0 else cv2.rotate(img, _ROTATE[rot])
+
+
+def _looks_vertical(results) -> bool:
+    """세로로 긴 글자 상자가 가로로 긴 상자보다 많으면(글자가 누워 있음) True."""
+    tall = wide = 0
+    for bb, _, _ in results:
+        x1, y1, x2, y2 = _box(bb)
+        tall += (y2 - y1) >= 1.5 * (x2 - x1)
+        wide += (x2 - x1) >= 1.5 * (y2 - y1)
+    return tall >= 3 and tall > wide
+
+
+def _read_score(results) -> float:
+    """잘 읽힌 정도(신뢰도 × 글자 수)."""
+    return sum(float(c) * len(t.replace(" ", "")) for _, t, c in results)
+
+
+def _unrotate(poly, rot: int, w: int, h: int) -> list[list[float]]:
+    """돌린 이미지의 좌표 → 원래 이미지(가로 w, 세로 h)의 좌표."""
+    p = np.asarray(poly, np.float32).reshape(-1, 2)
+    if rot == 90:     # 시계 방향으로 돌렸으면 원래 (x, y)가 (h-1-y, x)에 있다
+        p = np.stack([p[:, 1], h - 1 - p[:, 0]], 1)
+    elif rot == 270:  # 반시계 방향이면 (y, w-1-x)
+        p = np.stack([w - 1 - p[:, 1], p[:, 0]], 1)
+    return p.round(1).tolist()
+
+
 def scan_video(src: Path | str, dark: bool, text_types: list[str],
                progress: Callable[[float], None] | None = None) -> list[dict]:
     """영상에서 민감 텍스트를 찾아 [{id, text, key, type, sure, conf, hits:[[frame, poly]]}]로 돌려준다."""
@@ -309,21 +380,42 @@ def scan_video(src: Path | str, dark: bool, text_types: list[str],
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 1
     items: list[dict] = []
     idx = 0
+    rot, recheck = 0, 0  # 지금 읽는 방향(0·90·270도)과, 방향을 다시 따져 보기 전까지 남은 OCR 횟수
     while cap.grab():
         if idx % OCR_EVERY == 0:
             ok, frame = cap.retrieve()
             if ok:
                 det, _ = build_det_input(frame, dark)  # 어두우면 보정한 프레임으로 읽기(연구와 동일)
+                H, W = det.shape[:2]
                 # 글자 '찾기'는 긴 변 OCR_MAX_SIDE로 줄여서(속도), '읽기'는 원본 해상도 조각으로 한다
                 # (예전처럼 프레임째 줄이면 신분증의 작은 숫자를 영문자로 잘못 읽었다)
-                for c in frame_candidates(reader.readtext(det, canvas_size=OCR_MAX_SIDE)):
+                img = _rotated(det, rot)
+                res = reader.readtext(img, canvas_size=OCR_MAX_SIDE)
+                if recheck > 0:
+                    recheck -= 1
+                elif _looks_vertical(res):
+                    # 글자가 누워 있으면(카드를 옆으로 들고 찍음) 90도씩 돌려 읽어 보고 가장 잘 읽히는 방향을 쓴다
+                    tries = {rot: (img, res)}
+                    for r in (0, 90, 270):
+                        if r not in tries:
+                            im = _rotated(det, r)
+                            tries[r] = (im, reader.readtext(im, canvas_size=OCR_MAX_SIDE))
+                    best = max(tries, key=lambda r: _read_score(tries[r][1]))
+                    if best == rot:
+                        recheck = 3  # 돌려도 나아지지 않으면(세로 간판 등) 한동안 다시 해 보지 않는다
+                    rot = best
+                    img, res = tries[rot]
+                cands = frame_candidates(res)
+                if wanted & {"name", "rrn"}:
+                    cands += id_photo_candidates(img, res)
+                for c in cands:
                     typ, sure, text, conf = c["type"], c["sure"], c["text"], c["conf"]
-                    if typ not in wanted:
+                    if typ not in wanted and typ != "photo":
                         continue
                     if not c["ctx"] and conf < (MIN_CONF_SURE if sure else MIN_CONF_MAYBE):
                         continue
                     key = normalize(text)
-                    poly = np.asarray(c["poly"], np.float32).round(1).tolist()
+                    poly = _unrotate(c["poly"], rot, W, H)
                     # 같은 글자를 프레임마다 조금 다르게 읽거나, 같은 자리에서 계속 보이면 하나로 묶는다
                     it = next((x for x in items if _same_text(x, key, typ) or _same_place(x, typ, poly, idx)), None)
                     if it is None:
