@@ -433,7 +433,8 @@ def _prepare_swappers(job_id: str, info: dict, masked: set[str], src) -> tuple[d
 
             it, s = pick_verified(cands, score, SWAP_VERIFY_SAFE, TAU)
             stats["people"] += 1
-            look = {True: "동아시아", False: "기타", None: "-"}[pool.look_of(target_arc)]
+            ls = pool.look_score(target_arc)
+            look = {True: "동아시아", False: "기타", None: "-"}[pool.look_of(target_arc)] + (f" {ls:+.2f}" if ls is not None else "")
             if it is None:
                 by_group[g] = None
                 stats["blurred"] += 1

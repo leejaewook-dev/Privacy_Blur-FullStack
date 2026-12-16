@@ -6,6 +6,10 @@
   형식이 분명한 것(주민번호·휴대폰·이메일·계좌 형식·동호수 등)은 바로 가리고,
   넓게 걸리는 규칙(숫자-숫자, 9~14자리 숫자, '~동/~로'로 끝나는 말, 학교·회사)은
   일단 가린 뒤 "확인 필요"로 올려 사용자가 풀 수 있게 한다.
+- 신분증: '주민등록증·운전면허증…' 제목이 보이면 그 카드 위의 글자(이름·주민번호·주소 등)는
+  형식과 상관없이 모두 가린다(이름 줄에는 '이름:' 같은 표시가 없어 규칙만으로는 못 찾기 때문).
+- 주민번호는 OCR이 숫자를 비슷한 영문자로 읽어도(9→g, 0→O·u, 1→l·I) 앞 6자리-뒤 7자리 모양이면 찾고,
+  같은 줄에서 따로 읽힌 조각('900101-' + '1234567')은 합쳐서도 본다.
 - (선택) PB_LLM_TEXT=1 이고 Claude API 자격 증명이 있으면 애매한 글자만 Claude에 보내 한 번 더 판단한다
   (영상·이미지는 보내지 않고 OCR 글자만).
 """
@@ -29,7 +33,7 @@ from .lowlight import build_det_input
 log = logging.getLogger("text_privacy")
 
 OCR_EVERY = int(os.getenv("PB_OCR_EVERY", "10"))          # 몇 프레임마다 OCR 할지
-OCR_MAX_SIDE = int(os.getenv("PB_OCR_MAX_SIDE", "1280"))  # OCR 입력 긴 변(속도)
+OCR_MAX_SIDE = int(os.getenv("PB_OCR_MAX_SIDE", "1280"))  # 글자 '찾기' 입력 긴 변(속도). '읽기'는 원본 해상도로
 MIN_CONF_SURE = 0.10    # 형식이 분명한 규칙의 최소 OCR 신뢰도
 MIN_CONF_MAYBE = 0.30   # 넓은 규칙은 잘못 읽은 글자를 줄이려고 더 높게
 LLM_ON = os.getenv("PB_LLM_TEXT", "0").lower() in ("1", "true")
@@ -79,13 +83,44 @@ def _has_place(text: str) -> bool:
 # 개인정보가 아닌데 숫자 규칙에 걸리기 쉬운 것(날짜·시각)은 통째로 제외
 _IGNORE = re.compile(r"\d{2,4}[-./]\d{1,2}[-./]\d{1,2}\.?|\d{1,2}:\d{2}(:\d{2})?")
 
+# OCR이 하이픈으로 읽기 쉬운 기호들(한글 'ㅡ', 한자 '一', 긴 줄표 등)
+_DASH = "·‐‑‒–—―−_=ㅡ一ー"
+
 
 def normalize(text: str) -> str:
     """공백 제거 + OCR이 하이픈을 다른 기호로 읽은 경우 보정(010—1234—5678 → 010-1234-5678).
     점(.)은 날짜·소수와 헷갈려 바꾸지 않고, 휴대폰 3묶음일 때만 하이픈으로 본다."""
     s = text.replace(" ", "")
-    s = re.sub(r"(?<=\d)[·‐–—_=](?=\d)", "-", s)  # 물결(~)은 범위(10:00~22:00)라 바꾸지 않음
+    s = re.sub(r"(?<=\d)[" + _DASH + r"](?=\d)", "-", s)  # 물결(~)은 범위(10:00~22:00)라 바꾸지 않음
     return re.sub(r"(01\d)\.(\d{3,4})\.(\d{4})", r"\1-\2-\3", s)
+
+
+# OCR이 숫자를 비슷한 영문자로 읽는 경우(9→g, 0→O·u, 1→l·I …) — 주민번호 모양 확인에만 쓴다
+_DIGIT_LIKE = str.maketrans({"O": "0", "o": "0", "Q": "0", "D": "0", "U": "0", "u": "0",
+                             "I": "1", "l": "1", "i": "1", "L": "1", "|": "1", "!": "1",
+                             "Z": "2", "z": "2", "S": "5", "s": "5", "B": "8", "G": "6", "b": "6",
+                             "g": "9", "q": "9", "T": "7"})
+_RRN_LOOSE = re.compile(r"(?<![0-9A-Za-z|!])([0-9A-Za-z|!]{6})([-~" + _DASH + r"]?)([0-9A-Za-z|!]{7})(?![0-9A-Za-z|!])")
+
+
+def _birth_ok(d6: str) -> bool:
+    return 1 <= int(d6[2:4]) <= 12 and 1 <= int(d6[4:6]) <= 31
+
+
+def _rrn_like(s: str) -> tuple[str, bool] | None:
+    """주민등록번호 모양(앞 6자리-뒤 7자리). 숫자 몇 개를 영문자로 잘못 읽어도 찾는다.
+    구분 기호가 있으면 확실, 없는 13자리 숫자는 생년월일·성별 자리가 맞을 때만 '확인 필요'."""
+    for m in _RRN_LOOSE.finditer(s):
+        a, dash, b = m.groups()
+        da, db = a.translate(_DIGIT_LIKE), b.translate(_DIGIT_LIKE)
+        if not (da + db).isdigit():
+            continue
+        real = sum(ch.isdigit() for ch in a + b)
+        if dash and real >= 7 and sum(ch.isdigit() for ch in b) >= 5:
+            return "rrn", True
+        if not dash and real == 13 and _birth_ok(da) and db[0] in "12345678":
+            return "rrn", False
+    return None
 
 
 def classify(text: str) -> tuple[str, bool] | None:
@@ -93,6 +128,9 @@ def classify(text: str) -> tuple[str, bool] | None:
     s = normalize(text)
     if _IGNORE.fullmatch(s):
         return None
+    rrn = _rrn_like(s)
+    if rrn:
+        return rrn
     for typ, pat, sure in _COMPILED:
         if (_has_place(text) if pat is None else pat.search(s)):
             return typ, sure
@@ -131,6 +169,135 @@ def _same_text(a: dict, b_key: str, b_type: str) -> bool:
     return a["type"] == b_type and difflib.SequenceMatcher(None, a["key"], b_key).ratio() >= 0.8
 
 
+def _box(poly) -> tuple[float, float, float, float]:
+    p = np.asarray(poly, np.float32).reshape(-1, 2)
+    return float(p[:, 0].min()), float(p[:, 1].min()), float(p[:, 0].max()), float(p[:, 1].max())
+
+
+def _iou(a, b) -> float:
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    if w <= 0 or h <= 0:
+        return 0.0
+    inter = w * h
+    return inter / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter)
+
+
+def _same_place(a: dict, b_type: str, poly, idx: int) -> bool:
+    """같은 자리에서 이어서 보이는 글자 — OCR이 프레임마다 조금씩 다르게 읽어도 하나로 묶는다."""
+    if a["type"] != b_type or not a["hits"]:
+        return False
+    f, p = a["hits"][-1]
+    return idx - f <= 3 * OCR_EVERY and _iou(_box(p), _box(poly)) >= 0.3
+
+
+# ---------------- 신분증 문맥·줄 합치기 ----------------
+
+# 이 제목이 보이면 그 카드 위의 글자는 형식과 상관없이 모두 가린다
+_ID_TITLES = ("주민등록증", "운전면허증", "외국인등록증", "장애인등록증", "국가유공자증", "청소년증",
+              "학생증", "사원증", "공무원증", "여권", "PASSPORT")
+_DATE = re.compile(r"\d{2,4}[-./]\d{1,2}[-./]\d{1,2}\.?")
+
+
+def _is_id_title(text: str) -> bool:
+    s = re.sub(r"[^가-힣A-Za-z]", "", text).upper()
+    for t in _ID_TITLES:
+        if s == t:
+            return True
+        if len(t) >= 4 and ((t in s and len(s) <= len(t) + 4)
+                            or difflib.SequenceMatcher(None, s, t).ratio() >= 0.8):
+            return True
+    return False
+
+
+def _id_field_type(text: str, allow_name: bool) -> str | None:
+    """신분증 위 글자 한 줄의 유형. 발급일·기호 조각은 None(가리지 않음)."""
+    s = normalize(text)
+    hangul = re.search(r"[가-힣]", s)
+    digits = sum(ch.isdigit() for ch in s)
+    if not re.search(r"[0-9가-힣A-Za-z]", s) or _DATE.fullmatch(s) or (not hangul and digits <= 4 and not allow_name):
+        return None
+    if not hangul and digits <= 8 and re.match(r"(19|20)\d{2}", s):
+        return None  # 발급일을 잘못 읽은 것('2015 S10', '2015 810')
+    hit = classify(text)
+    if hit and hit[1] and hit[0] != "name":
+        return hit[0]  # 형식으로 알 수 있는 것(주민번호·동호수·도로명 등)
+    if not hangul and digits >= 6 and len(re.sub(r"[^0-9A-Za-z]", "", s)) >= 11:
+        return "rrn"  # 주민번호·면허번호 같은 긴 번호(OCR이 망가뜨려 형식이 안 맞아도)
+    if allow_name and (hangul or re.search(r"[A-Za-z]", s)):
+        return "name"  # 이름 줄('홍길동'처럼 '~동'으로 끝나 지명 규칙에 걸려도 이름으로)
+    return "address"  # 그 밖의 카드 글자(주소 줄, 발급 기관)
+
+
+def _inside(box, region) -> bool:
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    return region[0] <= cx <= region[2] and region[1] <= cy <= region[3]
+
+
+def _lines(boxes: list[dict]) -> list[list[dict]]:
+    """같은 줄에 가깝게 붙은 조각끼리 묶는다(조각이 2개 이상인 줄만)."""
+    lines: list[list[dict]] = []
+    for b in sorted(boxes, key=lambda b: b["box"][0]):
+        x1, y1, x2, y2 = b["box"]
+        for ln in lines:
+            px1, py1, px2, py2 = ln[-1]["box"]
+            h, ph = y2 - y1, py2 - py1
+            if abs((y1 + y2) / 2 - (py1 + py2) / 2) <= 0.5 * min(h, ph) and \
+                    -0.5 * max(h, ph) <= x1 - px2 <= 1.5 * max(h, ph):
+                ln.append(b)
+                break
+        else:
+            lines.append([b])
+    return [ln for ln in lines if len(ln) > 1]
+
+
+def _union_poly(boxes: list[dict]) -> list[list[float]]:
+    x1, y1 = min(b["box"][0] for b in boxes), min(b["box"][1] for b in boxes)
+    x2, y2 = max(b["box"][2] for b in boxes), max(b["box"][3] for b in boxes)
+    return [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+
+
+def frame_candidates(results) -> list[dict]:
+    """한 프레임의 OCR 결과 [(bbox, 글자, 신뢰도)] → 가릴 후보 [{type, sure, text, conf, poly, ctx}].
+    ctx=True는 신분증 문맥으로 찾은 글자(신뢰도가 낮아도 가림)."""
+    boxes = [{"poly": np.asarray(bb, np.float32).reshape(-1, 2).tolist(), "text": t, "conf": float(c),
+              "box": _box(bb)} for bb, t, c in results]
+    out: list[dict] = []
+    used: set[int] = set()
+    # 1) 신분증: 제목 아래·옆으로 카드 크기만큼(제목 글자 높이 기준) 넉넉히 본다
+    titles = [b for b in boxes if _is_id_title(b["text"])]
+    for t in titles:
+        x1, y1, x2, y2 = t["box"]
+        h, cx = max(1.0, y2 - y1), (x1 + x2) / 2
+        region = (cx - 15 * h, y1 - 2 * h, cx + 22 * h, y1 + 15 * h)
+        on_card = sorted((b for b in boxes if b not in titles and id(b) not in used and _inside(b["box"], region)),
+                         key=lambda b: b["box"][1])
+        # 이름은 제목 아래, 주민번호 줄보다 위에 있는 첫 글자 줄(주민번호를 못 읽었으면 제목 아래 첫 줄)
+        rrn_top = min((b["box"][1] for b in on_card if _id_field_type(b["text"], False) == "rrn"), default=float("inf"))
+        name_done = False
+        for b in on_card:
+            typ = _id_field_type(b["text"], allow_name=not name_done and y1 <= b["box"][1] < rrn_top)
+            if typ is None:
+                continue
+            name_done = name_done or typ == "name"
+            used.add(id(b))
+            out.append({"type": typ, "sure": True, "text": b["text"], "conf": b["conf"], "poly": b["poly"], "ctx": True})
+    rest = [b for b in boxes if id(b) not in used]
+    # 2) 글자 조각 하나하나
+    for b in rest:
+        hit = classify(b["text"])
+        if hit:
+            out.append({"type": hit[0], "sure": hit[1], "text": b["text"], "conf": b["conf"], "poly": b["poly"], "ctx": False})
+    # 3) 같은 줄에서 따로 읽힌 조각을 합쳐야만 걸리는 확실한 형식(예: '900101-' + '1234567')
+    for line in _lines(rest):
+        text = " ".join(b["text"] for b in line)
+        hit = classify(text)
+        if hit and hit[1] and not any(classify(b["text"]) == hit for b in line):
+            out.append({"type": hit[0], "sure": True, "text": text, "conf": min(b["conf"] for b in line),
+                        "poly": _union_poly(line), "ctx": False})
+    return out
+
+
 def scan_video(src: Path | str, dark: bool, text_types: list[str],
                progress: Callable[[float], None] | None = None) -> list[dict]:
     """영상에서 민감 텍스트를 찾아 [{id, text, key, type, sure, conf, hits:[[frame, poly]]}]로 돌려준다."""
@@ -147,19 +314,18 @@ def scan_video(src: Path | str, dark: bool, text_types: list[str],
             ok, frame = cap.retrieve()
             if ok:
                 det, _ = build_det_input(frame, dark)  # 어두우면 보정한 프레임으로 읽기(연구와 동일)
-                scale = min(1.0, OCR_MAX_SIDE / max(det.shape[:2]))
-                small = cv2.resize(det, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else det
-                for bbox, text, conf in reader.readtext(small):
-                    hit = classify(text)
-                    if hit is None or hit[0] not in wanted:
+                # 글자 '찾기'는 긴 변 OCR_MAX_SIDE로 줄여서(속도), '읽기'는 원본 해상도 조각으로 한다
+                # (예전처럼 프레임째 줄이면 신분증의 작은 숫자를 영문자로 잘못 읽었다)
+                for c in frame_candidates(reader.readtext(det, canvas_size=OCR_MAX_SIDE)):
+                    typ, sure, text, conf = c["type"], c["sure"], c["text"], c["conf"]
+                    if typ not in wanted:
                         continue
-                    typ, sure = hit
-                    if conf < (MIN_CONF_SURE if sure else MIN_CONF_MAYBE):
+                    if not c["ctx"] and conf < (MIN_CONF_SURE if sure else MIN_CONF_MAYBE):
                         continue
                     key = normalize(text)
-                    poly = (np.asarray(bbox, np.float32) / scale).round(1).tolist()
-                    # 같은 글자를 프레임마다 조금 다르게 읽은 경우는 하나로 묶는다
-                    it = next((x for x in items if _same_text(x, key, typ)), None)
+                    poly = np.asarray(c["poly"], np.float32).round(1).tolist()
+                    # 같은 글자를 프레임마다 조금 다르게 읽거나, 같은 자리에서 계속 보이면 하나로 묶는다
+                    it = next((x for x in items if _same_text(x, key, typ) or _same_place(x, typ, poly, idx)), None)
                     if it is None:
                         it = {"text": text, "key": key, "type": typ, "sure": sure, "conf": 0.0, "hits": []}
                         items.append(it)
@@ -246,8 +412,12 @@ def review_items(items: list[dict], fps: float) -> list[dict]:
     } for it in items if not it["sure"]]
 
 
+GAP_FILL = 4  # 같은 글자를 OCR 몇 번 연속 못 읽어도(흔들림·초점) 그 사이를 이어서 가릴지
+
+
 def plan_masks(items: list[dict], keep_ids: set[str], total_frames: int, every: int = OCR_EVERY):
-    """가릴 글자 → (프레임별 다각형, 유형별 개수, 구간[프레임]). OCR 프레임 앞뒤 every 프레임까지 가린다."""
+    """가릴 글자 → (프레임별 다각형, 유형별 개수, 구간[프레임]). OCR 프레임 앞뒤 every 프레임까지 가리고,
+    중간에 몇 번 못 읽은 구간은 앞뒤 위치를 이어서(선형 보간) 가린다."""
     by_frame: dict[int, list] = defaultdict(list)
     counts: dict[str, int] = defaultdict(int)
     spans: list[list[int]] = []
@@ -255,11 +425,18 @@ def plan_masks(items: list[dict], keep_ids: set[str], total_frames: int, every: 
         if it["id"] in keep_ids:
             continue
         counts[it["type"]] += 1
-        frames = [f for f, _ in it["hits"]]
+        hits = sorted(it["hits"], key=lambda h: h[0])
+        frames = [f for f, _ in hits]
         spans.append([max(0, min(frames) - every), min(total_frames - 1, max(frames) + every)])
-        for f, poly in it["hits"]:
+        for f, poly in hits:
             for g in range(max(0, f - every), min(total_frames, f + every + 1)):
                 by_frame[g].append(poly)
+        for (f1, p1), (f2, p2) in zip(hits, hits[1:]):
+            if 2 * every < f2 - f1 <= GAP_FILL * every:
+                a, b = np.asarray(_box(p1), np.float32), np.asarray(_box(p2), np.float32)
+                for g in range(f1 + every + 1, min(total_frames, f2 - every)):
+                    x1, y1, x2, y2 = (a + (b - a) * (g - f1) / (f2 - f1)).round(1).tolist()
+                    by_frame[g].append([[x1, y1], [x2, y1], [x2, y2], [x1, y2]])
     return by_frame, dict(counts), spans
 
 

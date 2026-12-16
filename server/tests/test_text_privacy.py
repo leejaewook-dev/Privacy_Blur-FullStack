@@ -30,6 +30,48 @@ def test_classify(text, expected):
     assert tp.classify(text) == expected
 
 
+@pytest.mark.parametrize("text,expected", [
+    ("guulOI-1231507", ("rrn", True)),       # 작은 숫자를 영문자로 잘못 읽음(9→g, 0→u·O, 1→l·I)
+    ("900101 - 1234567", ("rrn", True)),
+    ("900101ㅡ1234567", ("rrn", True)),       # 하이픈을 한글 'ㅡ'로 읽음
+    ("9001011234567", ("rrn", False)),        # 구분 기호 없는 13자리: 생년월일 모양이면 확인 필요
+    ("010ㅡ2345ㅡ6789", ("phone", True)),
+    ("INTERNATIONALS", None),                 # 숫자 없는 영어 단어는 주민번호로 보지 않음
+])
+def test_classify_ocr_mistakes(text, expected):
+    assert tp.classify(text) == expected
+
+
+def _box(x, y, w, h):
+    return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
+
+
+def test_id_card_context_masks_every_field():
+    ocr = [  # (상자, 글자, 신뢰도) — 가짜 신분증 한 장을 OCR한 모양
+        (_box(100, 100, 300, 50), "주민등록증", 0.99),
+        (_box(100, 200, 260, 40), "홍길동( ;; )", 0.05),      # 이름: 형식 없음·신뢰도 낮음
+        (_box(100, 260, 330, 40), "guulOI-1231507", 0.11),
+        (_box(100, 330, 420, 30), "서운득면시 강남구 대혜관로 123", 0.19),
+        (_box(100, 370, 300, 30), "101동 1001 . (역삼동)", 0.35),
+        (_box(250, 450, 160, 30), "2015. 3. 10.", 0.80),      # 발급일은 그대로
+        (_box(1500, 900, 200, 40), "WELCOME", 0.99),          # 카드 밖 글자는 그대로
+    ]
+    got = {c["text"]: (c["type"], c["ctx"]) for c in tp.frame_candidates(ocr)}
+    assert got == {
+        "홍길동( ;; )": ("name", True),
+        "guulOI-1231507": ("rrn", True),
+        "서운득면시 강남구 대혜관로 123": ("address", True),
+        "101동 1001 . (역삼동)": ("address", True),
+    }
+
+
+def test_split_rrn_pieces_are_joined():
+    ocr = [(_box(100, 100, 140, 40), "900101-", 0.6), (_box(250, 100, 160, 40), "1234567", 0.7)]
+    c = tp.frame_candidates(ocr)
+    assert [(x["type"], x["sure"]) for x in c] == [("rrn", True)]
+    assert c[0]["poly"] == [[100, 100], [410, 100], [410, 140], [100, 140]]
+
+
 def test_display_masks_digits_and_email():
     assert tp.display("010-1234-5678") == "01*-12**-56**"
     assert tp.display("hong@test.com") == "ho***@test.com"
@@ -46,6 +88,18 @@ def test_plan_masks_respects_keep_and_window():
     assert spans == [[10, 30]]
     review = tp.review_items(items, fps=30)
     assert [r["id"] for r in review] == ["text_2"] and review[0]["text_type"] == "address"
+
+
+def test_plan_masks_fills_short_gaps():
+    poly_a = [[0, 0], [10, 0], [10, 5], [0, 5]]
+    poly_b = [[20, 0], [30, 0], [30, 5], [20, 5]]
+    items = [{"id": "text_1", "text": "900101-1234567", "type": "rrn", "sure": True,
+              "hits": [[20, poly_a], [50, poly_b]]}]  # 30·40프레임 OCR에서는 못 읽음
+    by_frame, _, _ = tp.plan_masks(items, set(), total_frames=100, every=10)
+    assert sorted(by_frame) == list(range(10, 61))  # 중간이 비지 않음
+    assert by_frame[35] == [[[10.0, 0.0], [20.0, 0.0], [20.0, 5.0], [10.0, 5.0]]]  # 앞뒤 위치의 중간
+    far = [{**items[0], "hits": [[0, poly_a], [90, poly_b]]}]  # 너무 오래 못 읽으면 잇지 않음
+    assert 45 not in tp.plan_masks(far, set(), total_frames=100, every=10)[0]
 
 
 def test_blur_polygon_changes_only_text_area():

@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import threading
 
 import cv2
@@ -41,6 +42,12 @@ def age_group(age: int | None) -> str | None:
 AGE_OF_GROUP = {"young": 28, "middle": 45, "senior": 65}
 AGE_NEAR, AGE_FAR = 8, 15   # 나이 차이 허용 단계(세)
 AGE_WEIGHT = 0.01           # 같은 단계 안에서 나이 1세 차이 = ArcFace 유사도 0.01
+
+# 외모(동아시아 여부) 판단 기준점. 풀(고화질 생성 얼굴)로 만든 방향은 풀 안에서는 0을 기준으로 잘 나뉘지만,
+# 앱 시험 영상 3개 속 한국인 얼굴 6건은 점수가 -0.09~+0.11(평균 +0.03)로 풀의 동아시아 얼굴(평균 +0.19)보다
+# 0.15쯤 낮게 나왔다. 0으로 자르면 한국인을 '그 밖'으로 보고 서양인 가상 얼굴을 고르는 일이 생겨,
+# 실제 영상에 맞게 기준점을 그만큼 내렸다(점수가 이보다 낮을 때만 '그 밖').
+LOOK_THRESHOLD = float(os.getenv("PB_LOOK_THRESHOLD", "-0.15"))
 
 
 class FacePool:
@@ -110,7 +117,8 @@ class FacePool:
 
     def _build_look(self) -> None:
         """사람이 단 외모 라벨(동아시아 / 그 밖)로 ArcFace 공간의 '동아시아 외모 방향'을 만든다.
-        영상 속 사람의 ArcFace 벡터를 이 방향에 비춰 외모가 같은 쪽 얼굴을 먼저 고른다(라벨 기준 정확도 약 97%)."""
+        영상 속 사람의 ArcFace 벡터를 이 방향에 비춰 외모가 같은 쪽 얼굴을 먼저 고른다(풀 라벨 기준 정확도 약 96%,
+        실제 영상 얼굴은 점수가 낮게 나와 기준점을 LOOK_THRESHOLD로 맞춤)."""
         ea = [it["arcface"] for it in self.items if "arcface" in it and it.get("look") == "east_asian"]
         other = [it["arcface"] for it in self.items if "arcface" in it and it.get("look") != "east_asian"]
         if len(ea) >= 3 and len(other) >= 3:
@@ -118,11 +126,16 @@ class FacePool:
             b = np.mean(other, 0)
             self.ea_dir = (a / np.linalg.norm(a) - b / np.linalg.norm(b)).astype(np.float32)
 
-    def look_of(self, arc: np.ndarray | None) -> bool | None:
-        """동아시아 외모면 True, 아니면 False, 판단할 수 없으면 None."""
+    def look_score(self, arc: np.ndarray | None) -> float | None:
+        """'동아시아 외모 방향'에 비춘 점수(클수록 동아시아 쪽). 판단할 수 없으면 None."""
         if arc is None or self.ea_dir is None:
             return None
-        return float(np.dot(arc, self.ea_dir)) > 0
+        return float(np.dot(arc, self.ea_dir))
+
+    def look_of(self, arc: np.ndarray | None) -> bool | None:
+        """동아시아 외모면 True, 아니면 False, 판단할 수 없으면 None(기준점은 LOOK_THRESHOLD 참고)."""
+        s = self.look_score(arc)
+        return None if s is None else s > LOOK_THRESHOLD
 
     @property
     def available(self) -> bool:

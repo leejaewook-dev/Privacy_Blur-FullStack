@@ -63,6 +63,14 @@ def test_look_direction(pool):
     assert pool.look_of(None) is None
 
 
+def test_look_threshold_for_real_video_faces(pool):
+    # 실제 영상 속 얼굴은 점수가 풀보다 낮게 나와, 0보다 조금 낮은 정도는 동아시아로 본다
+    pool.ea_dir = np.eye(D, dtype=np.float32)[0]
+    assert pool.look_score(unit([-0.1, 1, 0, 0, 0, 0, 0, 0])) == pytest.approx(-0.0995, abs=1e-3)
+    assert pool.look_of(unit([-0.1, 1, 0, 0, 0, 0, 0, 0])) is True
+    assert pool.look_of(unit([-0.5, 1, 0, 0, 0, 0, 0, 0])) is False
+
+
 def test_age_beats_appearance_similarity(pool):
     # 대상(동아시아 여성 44세)의 개인차 축이 20대 얼굴(1번)과 같아도, 나이가 맞는 2번을 고른다
     assert pick(pool, "F", 44, True, extra=2) == 2
