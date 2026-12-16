@@ -44,6 +44,8 @@ LLM_MODEL = os.getenv("PB_LLM_MODEL", "claude-opus-5-5")
 TEXT_TYPES = ("name", "address", "phone", "account", "plate", "rrn")
 TYPE_LABEL = {"name": "이름", "address": "주소", "phone": "연락처", "account": "계좌번호",
               "plate": "차량번호", "rrn": "주민등록번호", "photo": "신분증 사진"}
+# 신분증 사진도 글자처럼 가릴지(기본 끔, 사용자 결정 12-16: 얼굴은 얼굴 단계 판단에 맡김 — 등록자는 그대로)
+ID_PHOTO = os.getenv("PB_ID_PHOTO", "0").lower() in ("1", "true")
 PHOTO_MAX = 10  # 신분증 사진으로 볼 얼굴 높이 상한(제목 글자 높이 × 이 값). 카드를 든 사람의 실제 얼굴은 훨씬 커서 빠진다
 
 # 자동차 번호판에 쓰는 한글(동·호처럼 주소 글자와 헷갈리지 않게)
@@ -406,7 +408,7 @@ def scan_video(src: Path | str, dark: bool, text_types: list[str],
                     rot = best
                     img, res = tries[rot]
                 cands = frame_candidates(res)
-                if wanted & {"name", "rrn"}:
+                if ID_PHOTO and wanted & {"name", "rrn"}:
                     cands += id_photo_candidates(img, res)
                 for c in cands:
                     typ, sure, text, conf = c["type"], c["sure"], c["text"], c["conf"]
@@ -559,45 +561,14 @@ def blur_polygon(img: np.ndarray, polygon, ksize: int = 51) -> None:
     roi[mask > 0] = blurred[mask > 0]
 
 
-# ---------------- 신분증 글자: 모자이크 대신 ●표시 ----------------
-# 신분증 위 글자를 크게 흐리면 보기 싫어서, 글자 줄만 카드 바탕색으로 덮고 그 자리에 가림 표시를 그린다.
-# 그럴듯한 가짜 번호는 넣지 않는다(결과가 위조 신분증처럼 보이면 안 되므로). 글꼴 없이 원으로 그림.
-_DOTS = {"rrn": "●●●●●●-●●●●●●●", "name": "○○○"}
-DOT = 0.42  # ● 지름(글자 높이 대비)
-
-
-def _dot_pattern(typ: str, length: float, thick: float) -> str:
-    if typ in _DOTS:
-        return _DOTS[typ]
-    n = int(max(3, min(24, 0.8 * length / (DOT * 1.5 * thick))))  # 주소 등: 줄 길이의 80%만큼 ●
-    return "●" * n
-
-
-def _draw_dots(patch: np.ndarray, pattern: str, color) -> None:
-    """가로로 놓인 patch(높이=글자 높이)에 ●/○/- 를 왼쪽부터 그린다. 길면 줄여서 맞춘다."""
-    h, w = patch.shape[:2]
-    d = DOT * h                       # 원 지름
-    step = 1.5 * d
-    need = sum(step if ch != "-" else 0.9 * d for ch in pattern)
-    if need > 0.94 * w:
-        k = 0.94 * w / need
-        d, step = d * k, step * k
-    x = max(0.03 * w, 0.06 * h)
-    cy = h / 2
-    r = max(1.0, d / 2)
-    for ch in pattern:
-        if ch == "-":
-            cv2.line(patch, (int(x + 0.1 * d), int(cy)), (int(x + 0.7 * d), int(cy)), color,
-                     max(1, int(0.18 * d)), cv2.LINE_AA)
-            x += 0.9 * d
-            continue
-        c = (int(x + step / 2), int(cy))
-        cv2.circle(patch, c, int(round(r)), color, -1 if ch == "●" else max(1, int(0.2 * d)), cv2.LINE_AA)
-        x += step
+# ---------------- 신분증 글자: 얇은 모자이크 ----------------
+# 신분증 위 글자는 크게 흐리면 카드 전체가 뭉개져 보여서, 글자 줄에 딱 맞게(여백 조금) 모자이크한다.
+THIN_PAD = 0.2     # 여백(글자 높이 대비). 앞뒤 프레임에서 조금 움직여도 덮이게
+THIN_BLOCK = 3.0   # 글자 높이를 몇 칸으로 나눌지(3칸이면 숫자를 알아볼 수 없음)
 
 
 def cover_text(img: np.ndarray, cover: dict) -> None:
-    """가릴 글자 하나를 덮는다. 신분증 글자는 바탕색 + ●표시, 그 밖(신분증 사진·거리 글자)은 블러."""
+    """가릴 글자 하나를 덮는다. 신분증 글자는 글자 줄만 얇게 모자이크, 그 밖(거리 글자 등)은 블러."""
     poly, typ = cover["poly"], cover.get("type")
     if not cover.get("card"):
         blur_polygon(img, poly)
@@ -607,39 +578,16 @@ def cover_text(img: np.ndarray, cover: dict) -> None:
         return
     H, W = img.shape[:2]
     x, y, w, h = cv2.boundingRect(np.asarray(poly, np.float32).reshape(-1, 2).astype(np.int32))
-    rot = int(cover.get("rot", 0))
-    thick = w if rot in (90, 270) else h          # 글자 높이(누운 글자는 가로 폭)
-    pad = int(max(3, 0.25 * thick))               # 앞뒤 프레임에서 조금 움직여도 덮이게
+    thick = w if int(cover.get("rot", 0)) in (90, 270) else h   # 글자 높이(누운 글자는 가로 폭)
+    pad = int(max(2, THIN_PAD * thick))
     x1, y1, x2, y2 = max(0, x - pad), max(0, y - pad), min(W, x + w + pad), min(H, y + h + pad)
-    if x2 - x1 < 4 or y2 - y1 < 4:
+    if x2 - x1 < 3 or y2 - y1 < 3:
         return
-    # 바탕색: 상자 바깥 테두리 띠의 중앙값(카드 바탕)
-    m = max(2, pad)
-    ox1, oy1, ox2, oy2 = max(0, x1 - m), max(0, y1 - m), min(W, x2 + m), min(H, y2 + m)
-    ring = img[oy1:oy2, ox1:ox2].reshape(-1, 3)
-    inner = np.zeros((oy2 - oy1, ox2 - ox1), bool)
-    inner[y1 - oy1:y2 - oy1, x1 - ox1:x2 - ox1] = True
-    bg = np.median(ring[~inner.reshape(-1)] if (~inner).any() else ring, axis=0)
-    lum = float(bg @ [0.114, 0.587, 0.299])
-    ink = (70, 70, 70) if lum > 110 else (225, 225, 225)
     roi = img[y1:y2, x1:x2]
-    # 가로로 눕힌 패치에 그리고, 글자 방향대로 돌려 붙인다(_unrotate와 같은 방향 약속)
-    ph, pw = (x2 - x1, y2 - y1) if rot in (90, 270) else (y2 - y1, x2 - x1)
-    patch = np.empty((ph, pw, 3), np.uint8)
-    patch[:] = bg.astype(np.uint8)
-    _draw_dots(patch, _dot_pattern(typ, pw, ph), ink)
-    if rot == 90:      # 읽을 때 시계 방향으로 돌렸으니 반시계로 되돌림
-        patch = cv2.rotate(patch, cv2.ROTATE_90_COUNTERCLOCKWISE)
-    elif rot == 270:
-        patch = cv2.rotate(patch, cv2.ROTATE_90_CLOCKWISE)
-    # 바깥 여백만 살짝 섞어 경계가 덜 튀게, 글자 상자 자리는 완전히 덮음
-    q = max(1, pad // 2)
-    a = np.zeros(roi.shape[:2], np.float32)
-    a[q:roi.shape[0] - q, q:roi.shape[1] - q] = 1.0
-    a = cv2.GaussianBlur(a, (2 * q + 1, 2 * q + 1), 0)
-    a[max(0, y - y1):y + h - y1, max(0, x - x1):x + w - x1] = 1.0
-    a = a[..., None]
-    roi[:] = (patch * a + roi * (1 - a)).astype(np.uint8)
+    cell = max(2.0, thick / THIN_BLOCK)
+    sw, sh = max(1, round((x2 - x1) / cell)), max(1, round((y2 - y1) / cell))
+    small = cv2.resize(roi, (sw, sh), interpolation=cv2.INTER_AREA)
+    roi[:] = cv2.resize(small, (x2 - x1, y2 - y1), interpolation=cv2.INTER_NEAREST)
 
 
 def _cover_photo(img: np.ndarray, poly, rot: int) -> None:
